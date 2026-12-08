@@ -35,7 +35,7 @@ import {recallAcceptanceGate, acceptRecallDrill, issuePassport, passportStatus, 
 import {recordSpcSample, spcChart} from "./services/spc.mjs";
 import {designateGolden, goldenView, predictYield} from "./services/golden.mjs";
 import {createSalesOrder, recordOrderShipment, setByproductPolicy, commercialProfitability,
-  listSalesOrders, createPurchaseOrder, recordSupplierInvoice, purchaseMatching} from "./services/commercial.mjs";
+  listSalesOrders, purchaseMatching, purchaseDeliveries} from "./services/commercial.mjs";
 import {scheduleBoard} from "./services/scheduling.mjs";
 import {maintenanceForecast} from "./services/maintenance-forecast.mjs";
 
@@ -202,10 +202,8 @@ function routes() {
     commercialProfitability(db, {from: query.from, to: query.to}));
   r("GET", "/api/commercial/purchase", "cost.read", ({db, query}) =>
     purchaseMatching(db, {from: query.from, to: query.to}));
-  r("POST", "/api/commercial/purchase-orders", "commercial.write", ({db, body, user, requestId}) =>
-    createPurchaseOrder(db, {...body, user, requestId}));
-  r("POST", "/api/commercial/supplier-invoices", "commercial.write", ({db, body, user, requestId}) =>
-    recordSupplierInvoice(db, {...body, user, requestId}));
+  r("GET", "/api/commercial/deliveries", "cost.read", ({db, query}) =>
+    purchaseDeliveries(db, {from: query.from, to: query.to}));
   r("GET", "/api/schedule", "plan.read", ({db, query, user}) =>
     scheduleBoard(db, {from: query.from, days: query.days, user}));
   r("GET", "/api/maintenance/forecast", "maintenance.read", ({db, query}) =>
