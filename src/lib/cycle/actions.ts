@@ -127,7 +127,7 @@ export function apply(state:State, command:Record<string,unknown>,today:string,a
       const source=note(command.source,"مرجع دليل الأثر");
       if(state.cases.some(item=>item.tasks.some(t=>t.proof===source)||item.measures.some(m=>m.source===source)))
         reject(caseId,actor,action,c.stage,"guard-failed",409,"استخدم مرجع قياس مستقل وغير مكرر.");
-      const min=c.approval?.operation==="case_lab"?-1e13:0;
+      const min=["case_lab","manufacturing"].includes(c.approval?.operation??"")?-1e13:0;
       need(validDecisionIQD(command.actual,min),"راجع قيمة الأثر المسجلة.");
       const actual=command.actual;
       c.measures.push({offset,actual,source,at});

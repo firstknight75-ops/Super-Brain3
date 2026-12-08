@@ -88,7 +88,7 @@ export function outlet(cityIndex:number,zone:number,number:number) {
     monthly:250000+(number*97111+cityIndex*71007)%4800000};
 }
 
-export const measurementValue=(c:Case,actual:number)=>c.approval?.operation==="case_lab"||c.measureKind==="daily-sales"?actual:actual-c.budget;
+export const measurementValue=(c:Case,actual:number)=>(c.approval?.operation==="case_lab"||c.approval?.operation==="manufacturing")||c.measureKind==="daily-sales"?actual:actual-c.budget;
 export const measureMet=(c:Case,actual:number)=>measurementValue(c,actual)>0&&measurementValue(c,actual)>=c.expected;
 
 export const karradaCaseId="D-KAR-LEGACY";

@@ -1087,7 +1087,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "description": "operation=manufacturing accepts documented batch cost and line facts, returns a persisted run_id and selected alternative, and requires that run_id at approval for BakeryPulse. Results are estimates; measurement is a net monetary impact."
       }
     },
     "/decision-core": {

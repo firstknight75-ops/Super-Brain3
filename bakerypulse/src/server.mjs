@@ -20,9 +20,9 @@ import {inventoryView, suppliersScorecard, substitutes, shortageImpact, maintena
 import {latestCost, verifyCost} from "./lib/costing.mjs";
 import {reconciliation, listSubmissions, retrySubmission, submitActual, syncHold, erpAdapter} from "./services/erp.mjs";
 import {IMPORT_KINDS, prepare, commit, importHistory} from "./services/importer.mjs";
-import {detectBatchDeviations, flushOutbox, getCase, health as brainHealth, impactPreview,
+import {runManufacturingScenario, detectBatchDeviations, flushOutbox, getCase, health as brainHealth, impactPreview,
   listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail} from "./services/brain.mjs";
-import {alternatives, storeScenarioRow} from "./services/scenarios.mjs";
+import {scenarioFacts, storeScenarioRow} from "./services/scenarios.mjs";
 import {strategyView, createObjective, createKeyResult, createInitiative, setAttribution, decisionTrace} from "./services/strategy.mjs";
 import {kpis, byLine, pulse, costSummary, profitability, dashboardFilters} from "./services/analytics.mjs";
 import {ingestEvents, deviceStatus} from "./services/sync.mjs";
@@ -265,18 +265,12 @@ function routes() {
   r("POST", "/api/cases/:id/scenario", "decision.read", async ({db, params, body, user, requestId}) => {
     const row = one(db, "SELECT * FROM decision_links WHERE sb_case_id=?", params.id);
     if (!row) throw notFound("القضية غير مرتبطة محليًا.");
-    const plan = alternatives(db, {batchId: row.batch_id, caseId: params.id});
-    let engine;
-    try {
-      const {attemptScenario} = await import("./services/brain.mjs");
-      engine = await attemptScenario(db, {caseId: params.id, batchId: row.batch_id});
-    } catch (error) {
-      engine = {available: false, error: error.message, code: error.code};
-    }
-    const scenario = {...plan, superBrainEngine: engine, selectedIndex: body.selectedIndex ?? null};
+    requirePermission(user,"decision.approve");
+    const facts=scenarioFacts(db,{batchId:row.batch_id});
+    const scenario=await runManufacturingScenario({caseId:params.id,facts,selectedIndex:body.selectedIndex,user});
     storeScenarioRow(db, {rowId: row.id, scenario, user});
     audit(db, {user, action: "decision.scenario", entity: "sb_case", entityId: params.id,
-      detail: {engine: scenario.engine, selected: scenario.selected?.name, superBrain: engine?.available ?? false}, requestId});
+      detail: {engine: scenario.engine, selected: scenario.selected?.name, superBrain: true, runId: scenario.runId}, requestId});
     return scenario;
   });
   const commandPermissions = {approve: "decision.approve", reject: "decision.approve", change: "decision.approve",

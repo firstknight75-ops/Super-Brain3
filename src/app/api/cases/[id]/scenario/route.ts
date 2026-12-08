@@ -1,3 +1,4 @@
+import {manufacturingInput,manufacturingScenario} from "@/lib/cycle/manufacturing-scenario";
 import {caseLabForecast,schedule} from "@/lib/cycle/domain";
 import {labInput,simulateCaseLab} from "@/lib/cycle/case-lab";
 import {demandEvidence} from "@/lib/cycle/demand-evidence";
@@ -14,6 +15,16 @@ export async function POST(request:Request,{params}:{params:Promise<{id:string}>
     const c=readState().cases.find(c=>c.id===id&&mayReadCase(u,c));
     if(!c)return respond({error:"القضية غير متاحة."},404);
     const op=new URL(request.url).searchParams.get("operation")??"";
+    if(op==="manufacturing"){
+      const parsed=manufacturingInput.safeParse(await bodyOf(request,32*1024));
+      if(!parsed.success)return respond({error:"راجع حقل بيانات التصنيع · "+parsed.error.issues[0].path.join(" / ")},422);
+      const result=manufacturingScenario(c.id,parsed.data);
+      if(!result.selected||result.selected.blockers.length)
+        return respond({error:"اختر بديلاً قابلاً للتنفيذ."},422);
+      return runScenario(request,async()=>respond({operation:op,engine:result.engine,
+        data_reference:parsed.data.source,result}),{record:c,actor:u,input:parsed.data,
+        source:{origin:"manual",references:[parsed.data.source]}});
+    }
     if(op==="case_lab"){
       const body=await bodyOf(request,32*1024);
       const parsed=labInput.safeParse(body);

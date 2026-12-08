@@ -46,12 +46,19 @@ test("7 · دورة Super Brain كاملة عبر HTTP: رصد ← قضية ← 
   assert.ok(linked.deviation?.impactAmount > 0);
   caseId = linked.id;
 
+  const withoutRun=await ctx.api(`/api/cases/${caseId}/command`,{
+    method:"POST",cookie:gm.cookie,body:{action:"approve",version:linked.version},
+  });
+  assert.equal(withoutRun.status,409);
   const scenario = await ctx.api(`/api/cases/${caseId}/scenario`, {method: "POST", cookie: gm.cookie,
     body: {selectedIndex: 0}});
   assert.equal(scenario.status, 200, JSON.stringify(scenario.data));
   assert.ok(scenario.data.alternatives.length >= 5);
   assert.ok(scenario.data.alternatives.every(item => item.expectedImpact !== undefined));
-  assert.ok(scenario.data.superBrainEngine, "نتيجة محرك Super Brain موثقة أو سبب تعذره");
+  assert.equal(scenario.data.superBrainEngine.available,true);
+  assert.match(scenario.data.engine,/^super-brain\//);
+  assert.ok(scenario.data.runId);
+  assert.equal(scenario.data.selected.id,"plan");
 
   const objective = await ctx.api("/api/strategy/objectives", {method: "POST", cookie: gm.cookie,
     body: {code: "OBJ-SB", title: "خفض تكلفة الكرتونة", periodStart: "2026-01-01", periodEnd: "2026-12-31"}});
@@ -64,14 +71,21 @@ test("7 · دورة Super Brain كاملة عبر HTTP: رصد ← قضية ← 
     body: {initiativeId: initiative.data.id, keyResultId: kr.data.id}});
   assert.equal(link.status, 200, JSON.stringify(link.data));
 
+  const wrongRun=await ctx.api(`/api/cases/${caseId}/command`,{
+    method:"POST",cookie:gm.cookie,body:{action:"approve",version:linked.version,runId:"different-run"},
+  });
+  assert.equal(wrongRun.status,409);
+
   const approved = await ctx.api(`/api/cases/${caseId}/command`, {method: "POST", cookie: gm.cookie,
-    body: {action: "approve", version: 1, approvedBudget: 500000, approvedTarget: 240000,
+    body: {action: "approve", version: linked.version, runId: scenario.data.runId, approvedBudget: 500000, approvedTarget: 240000,
       note: "اعتماد ضبط العائد وتقليل الهدر مع نافذة قياس 1/3/7"}});
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
   assert.equal(approved.data.stage, "approved");
   assert.ok(approved.data.link, JSON.stringify(approved.data.link));
   assert.ok(approved.data.link.decision, JSON.stringify(approved.data.link));
   assert.ok(approved.data.link.decision.approvedAt);
+  assert.equal(approved.data.snapshot.approval.runId,scenario.data.runId);
+  assert.equal(approved.data.snapshot.approval.result.selected.id,"plan");
   assert.equal(approved.data.link.initiative.id, initiative.data.id);
   assert.ok(approved.data.tasks.length >= 1);
 

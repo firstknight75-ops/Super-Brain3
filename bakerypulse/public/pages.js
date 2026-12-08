@@ -590,13 +590,24 @@ function showScenario(scenario, item, ctx) {
           <td class="numeric">${money(row.net)}</td><td class="numeric">${money(row.projectedCostPerCarton)}</td>
           <td class="small">${row.blockers.length ? row.blockers.map(esc).join("<br>") : row.constraints.map(esc).join("<br>")}</td></tr>`).join("")}</tbody></table></div>
       <div class="warnbox">محرك Super Brain: ${scenario.superBrainEngine?.available ? "متاح — نتيجة موثقة" : esc(scenario.superBrainEngine?.error ?? "غير متاح")}</div>
-      <div class="hintbox">${esc(scenario.note)}</div>`,
-    onSubmit: async () => { toast("حُفظت لقطة السيناريو في مسار القرار", "ok"); ctx.refresh(); }});
+      <div class="hintbox">${esc(scenario.note)}</div>
+      ${field("البديل المطلوب للاعتماد","selectedIndex",{
+        value:scenario.alternatives.findIndex(row=>row.id===scenario.selected?.id),
+        options:scenario.alternatives.flatMap((row,index)=>row.blockers.length?[]:[[index,row.name]]),
+      })}`,
+    onSubmit: async values => {
+      const selectedIndex=Number(values.selectedIndex);
+      if(scenario.alternatives[selectedIndex]?.id!==scenario.selected?.id){
+        await api(`/api/cases/${item.id}/scenario`,{method:"POST",body:{selectedIndex}});
+      }
+      toast("حُفظت لقطة البديل في Super Brain", "ok");
+      ctx.refresh();
+    }});
 }
 
 function approveModal(item, id, ctx) {
   openModal({title: "اعتماد القرار", submitLabel: "اعتماد وتكليف لاحق", wide: true,
-    hint: "ينفذ الاعتماد في Super Brain بحساب الشخص المخول، ويُربط بلقطة السيناريو الحالية.",
+    hint: "يعتمد Super Brain لقطة المقارنة المحفوظة لهذه النسخة من القضية.",
     body: `<div class="form-grid">
       ${field("الميزانية المعتمدة", "approvedBudget", {type: "number", value: item.budget, min: 0, required: true})}
       ${field("المستهدف (صافي الأثر)", "approvedTarget", {type: "number", value: item.expected, min: 0, required: true})}</div>
@@ -604,7 +615,7 @@ function approveModal(item, id, ctx) {
       <div class="hintbox">القضية v${item.version} · المرحلة ${esc(item.stageLabel)} · سياستها: اعتماد من الإدارة فقط.</div>`,
     onSubmit: async values => {
       await api(`/api/cases/${id}/command`, {method: "POST", body: {action: "approve", version: item.version,
-        approvedBudget: Number(values.approvedBudget), approvedTarget: Number(values.approvedTarget),
+        runId: item.link?.scenario?.runId, approvedBudget: Number(values.approvedBudget), approvedTarget: Number(values.approvedTarget),
         note: values.note || undefined}});
       toast("اعتُمد القرار في Super Brain", "ok");
       ctx.refresh();
