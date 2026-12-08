@@ -1,5 +1,6 @@
 import {randomUUID} from "node:crypto";
-import {insert, many, one, tx} from "../db.mjs";
+import {count, insert, many, one, tx} from "../db.mjs";
+import {config} from "../config.mjs";
 import {nowIso, today, addDays} from "../lib/time.mjs";
 import {bad, conflict, notFound, number, text, isoStamp} from "../lib/errors.mjs";
 import {audit} from "../lib/auth.mjs";
@@ -106,10 +107,76 @@ function unitEconomy(db, itemId, date) {
 }
 
 /**
- * Order and customer profitability with an explicit PO (order) / shipment
- * receipt / invoice three-way match. Unbilled quantity is never valued as if
- * it were collected revenue.
+ * Attribute every invoice document to the shipments it covers exactly once.
+ *
+ * A document can cover several orders for the same customer and item (one
+ * shipment per order). Attributing its full quantity and value to each of them
+ * counts the same invoice twice, so the document is consumed in due-date order
+ * against the shipped quantity of each order. Unconsumed quantity stays
+ * unattributed rather than being valued as revenue for a shipment it never
+ * covered.
  */
+function allocateInvoiceDocuments(db, groupOrders, start, end) {
+  const shipments = new Map(groupOrders.map(order => [order.id,
+    many(db, "SELECT * FROM sales_order_shipments WHERE order_id=? ORDER BY shipped_at", order.id)]));
+  const customerId = groupOrders[0].customer_id;
+  const itemId = groupOrders[0].item_id;
+  const documents = [...new Set(groupOrders.flatMap(order =>
+    (shipments.get(order.id) ?? []).map(row => row.invoice_document).filter(Boolean)))];
+  const invoices = documents.flatMap(document => many(db, `SELECT * FROM sales_invoices
+    WHERE document=? AND item_id=? AND customer_id=? AND is_return=0`, document, itemId, customerId));
+  // Credit notes and returns carry no shipment document, so they are read from the
+  // same customer/item window and attributed to the orders they belong to.
+  const credits = many(db, `SELECT * FROM sales_invoices WHERE item_id=? AND customer_id=?
+    AND is_return=1 AND date BETWEEN ? AND ?`, itemId, customerId, start, end);
+  const ordered = [...groupOrders].sort((left, right) =>
+    String(left.due_date).localeCompare(String(right.due_date)) || String(left.code).localeCompare(String(right.code)));
+  const shipped = new Map(ordered.map(order => [order.id,
+    (shipments.get(order.id) ?? []).reduce((sum, row) => sum + Number(row.qty), 0)]));
+  const open = new Map(shipped);
+  const attributed = new Map(ordered.map(order => [order.id, {
+    qty: 0, value: 0, billedQty: 0, creditQty: 0, creditValue: 0,
+    documents: new Set((shipments.get(order.id) ?? []).map(row => row.invoice_document).filter(Boolean)),
+  }]));
+  const budget = new Map(invoices.map(invoice => [invoice.id, Number(invoice.quantity)]));
+  for (const invoice of invoices.sort((left, right) => String(left.date).localeCompare(String(right.date)))) {
+    const unitValue = Number(invoice.quantity) > 0 ? Number(invoice.revenue) / Number(invoice.quantity) : 0;
+    for (const order of ordered) {
+      const available = budget.get(invoice.id);
+      if (available <= 1e-9) break;
+      const capacity = open.get(order.id) ?? 0;
+      if (capacity <= 1e-9) continue;
+      const take = Math.min(available, capacity);
+      const entry = attributed.get(order.id);
+      entry.qty += take;
+      entry.value += take * unitValue;
+      budget.set(invoice.id, available - take);
+      open.set(order.id, capacity - take);
+    }
+  }
+  // Billed quantity that no shipment covers is still evidence of an over-invoice,
+  // so it is attached to the last order the document is linked to without being valued.
+  for (const invoice of invoices) {
+    const remaining = budget.get(invoice.id) ?? 0;
+    if (remaining <= 1e-9) continue;
+    const owners = ordered.filter(order => attributed.get(order.id).documents.has(invoice.document));
+    if (owners.length) attributed.get(owners.at(-1).id).billedQty += remaining;
+  }
+  const creditQty = credits.reduce((sum, row) => sum + Number(row.quantity), 0);
+  const creditValue = credits.reduce((sum, row) => sum + Number(row.revenue), 0);
+  const attributedQty = [...attributed.values()].reduce((sum, entry) => sum + entry.qty, 0);
+  const shippedQty = [...shipped.values()].reduce((sum, value) => sum + value, 0);
+  for (const order of ordered) {
+    if (creditQty <= 0) break;
+    const entry = attributed.get(order.id);
+    const share = attributedQty > 0 ? entry.qty / attributedQty
+      : shippedQty > 0 ? (shipped.get(order.id) ?? 0) / shippedQty : 0;
+    entry.creditQty += creditQty * share;
+    entry.creditValue += creditValue * share;
+  }
+  return attributed;
+}
+
 export function commercialProfitability(db, {from, to} = {}) {
   const start = from ?? addDays(today(), -30);
   const end = to ?? addDays(today(), 7);
@@ -117,18 +184,32 @@ export function commercialProfitability(db, {from, to} = {}) {
       i.name AS item_name, i.code AS item_code FROM sales_orders so
     JOIN customers c ON c.id=so.customer_id JOIN items i ON i.id=so.item_id
     WHERE so.due_date BETWEEN ? AND ? ORDER BY so.due_date, so.code`, start, end);
+  const allocations = new Map();
+  const groups = new Map();
+  for (const order of orders) {
+    const groupKey = `${order.customer_id}|${order.item_id}`;
+    if (!groups.has(groupKey)) groups.set(groupKey, []);
+    groups.get(groupKey).push(order);
+  }
+  for (const group of groups.values())
+    for (const [id, entry] of allocateInvoiceDocuments(db, group, start, end)) allocations.set(id, entry);
   const rows = orders.map(order => {
     const shipments = many(db, "SELECT * FROM sales_order_shipments WHERE order_id=? ORDER BY shipped_at", order.id);
     const shippedQty = shipments.reduce((sum, row) => sum + Number(row.qty), 0);
-    const invoiceDocs = [...new Set(shipments.map(row => row.invoice_document).filter(Boolean))];
-    const invoices = invoiceDocs.flatMap(document => many(db, `SELECT * FROM sales_invoices
-      WHERE document=? AND item_id=? AND customer_id=? AND is_return=0`, document, order.item_id, order.customer_id));
-    const invoicedQty = invoices.reduce((sum, row) => sum + Number(row.quantity), 0);
-    const revenue = invoices.reduce((sum, row) => sum + Number(row.revenue), 0);
+    const allocation = allocations.get(order.id) ?? {qty: 0, value: 0, billedQty: 0,
+      documents: new Set(), creditQty: 0, creditValue: 0};
+    const invoiceDocs = [...allocation.documents];
+    const attributedQty = round(allocation.qty);
+    const invoicedQty = round(allocation.qty + allocation.billedQty);
+    const revenue = round(allocation.value);
+    const creditQty = round(allocation.creditQty);
+    const creditRevenue = round(allocation.creditValue);
+    const netRevenue = round(revenue - creditRevenue);
+    const netInvoicedQty = round(invoicedQty - creditQty);
     const economy = unitEconomy(db, order.item_id, order.due_date);
-    const cogs = economy.netUnitCost === null ? null : economy.netUnitCost * invoicedQty;
-    const margin = cogs === null ? null : revenue - cogs;
-    const expectedRevenue = Number(order.unit_price) * invoicedQty;
+    const cogs = economy.netUnitCost === null ? null : economy.netUnitCost * netInvoicedQty;
+    const margin = cogs === null ? null : netRevenue - cogs;
+    const expectedRevenue = Number(order.unit_price) * attributedQty;
     const priceVariance = revenue - expectedRevenue;
     const tolerance = 0.005;
     const flags = [];
@@ -152,7 +233,8 @@ export function commercialProfitability(db, {from, to} = {}) {
       customer: order.customer_name, customerCode: order.customer_code, itemId: order.item_id,
       item: order.item_name, itemCode: order.item_code, dueDate: order.due_date, status: order.status,
       orderedQty: Number(order.qty_ordered), orderedValue: round(Number(order.unit_price) * Number(order.qty_ordered)),
-      shippedQty: round(shippedQty), invoicedQty: round(invoicedQty), revenue: round(revenue),
+      shippedQty: round(shippedQty), attributedQty, invoicedQty: round(invoicedQty), revenue: round(revenue),
+      creditQty, creditRevenue, netRevenue, netInvoicedQty,
       unitCost: economy.unitCost, unitCostSource: economy.unitCostSource,
       byproductCreditUnit: economy.byproductCredit, netUnitCost: economy.netUnitCost,
       cogs: cogs === null ? null : round(cogs), margin: margin === null ? null : round(margin),
@@ -163,11 +245,14 @@ export function commercialProfitability(db, {from, to} = {}) {
   const customers = new Map();
   for (const row of rows) {
     const current = customers.get(row.customerId) ?? {customerId: row.customerId, customer: row.customer,
-      customerCode: row.customerCode, orders: 0, orderedValue: 0, revenue: 0, cogs: 0, margin: 0,
-      invoiceValue: 0, matchedOrders: 0, flaggedOrders: 0, missingCost: 0};
+      customerCode: row.customerCode, orders: 0, orderedValue: 0, revenue: 0, creditRevenue: 0,
+      netRevenue: 0, cogs: 0, margin: 0, invoiceValue: 0, matchedOrders: 0, flaggedOrders: 0,
+      missingCost: 0};
     current.orders += 1;
     current.orderedValue += row.orderedValue;
     current.revenue += row.revenue;
+    current.creditRevenue += row.creditRevenue;
+    current.netRevenue += row.netRevenue;
     current.invoiceValue += row.match.invoiceValue;
     if (row.cogs !== null) current.cogs += row.cogs;
     if (row.margin !== null) current.margin += row.margin;
@@ -186,20 +271,172 @@ export function commercialProfitability(db, {from, to} = {}) {
       reason: "فاتورة بلا شحنة طلب مرتبطة"}));
   const totals = rows.reduce((sum, row) => ({
     orders: sum.orders + 1, revenue: sum.revenue + row.revenue,
+    creditRevenue: sum.creditRevenue + row.creditRevenue, netRevenue: sum.netRevenue + row.netRevenue,
     cogs: sum.cogs + (row.cogs ?? 0), margin: sum.margin + (row.margin ?? 0),
     orderedValue: sum.orderedValue + row.orderedValue,
-  }), {orders: 0, revenue: 0, cogs: 0, margin: 0, orderedValue: 0});
+  }), {orders: 0, revenue: 0, creditRevenue: 0, netRevenue: 0, cogs: 0, margin: 0, orderedValue: 0});
   return {from: start, to: end, orders: rows,
     customers: [...customers.values()].map(row => ({...row,
-      orderedValue: round(row.orderedValue), revenue: round(row.revenue), cogs: round(row.cogs),
-      margin: round(row.margin), marginPct: row.revenue ? round(row.margin / row.revenue * 100, 1) : null}))
+      orderedValue: round(row.orderedValue), revenue: round(row.revenue),
+      creditRevenue: round(row.creditRevenue), netRevenue: round(row.netRevenue),
+      cogs: round(row.cogs), margin: round(row.margin),
+      marginPct: row.netRevenue ? round(row.margin / row.netRevenue * 100, 1) : null}))
       .sort((a, b) => b.margin - a.margin),
-    totals: {...totals, revenue: round(totals.revenue), cogs: round(totals.cogs),
+    totals: {...totals, revenue: round(totals.revenue), creditRevenue: round(totals.creditRevenue),
+      netRevenue: round(totals.netRevenue), cogs: round(totals.cogs),
       margin: round(totals.margin), orderedValue: round(totals.orderedValue),
-      marginPct: totals.revenue ? round(totals.margin / totals.revenue * 100, 1) : null},
+      marginPct: totals.netRevenue ? round(totals.margin / totals.netRevenue * 100, 1) : null},
     unmatchedInvoices,
-    policy: "الهامش = إيراد الفواتير المطابقة − تكلفة الوحدة (آخر تكلفة معتمدة أو الأحدث) × الكمية المفوترة − ائتمان النواتج الثانوية. الكمية غير المفوترة لا تُقيَّم كإيراد.",
+    policy: "الهامش = صافي إيراد الفواتير المطابقة (بعد إشعارات الدائن) − تكلفة الوحدة (آخر تكلفة معتمدة أو الأحدث) × الكمية المفوترة الصافية − ائتمان النواتج الثانوية. يُنسب كل مستند فاتورة مرة واحدة إلى الشحنات التي يغطيها بالترتيب الزمني، والكمية غير المفوترة لا تُقيَّم كإيراد. مطابقة الكميات الثلاث تُقاس على القيم الإجمالية قبل المرتجعات حتى لا يخفي الإشعار الدائن نقص الشحن.",
   };
+}
+
+const purchaseTolerance = 0.001;
+
+/** Purchase order: the approved quantity and price the supplier must invoice against. */
+export function createPurchaseOrder(db, {code, supplierId, itemId, orderedQty, unitPrice, currency,
+  dueDate, poDate, note, user, requestId}) {
+  const supplier = one(db, "SELECT * FROM suppliers WHERE id=?", supplierId);
+  if (!supplier) throw notFound("المورد غير موجود.");
+  const item = one(db, "SELECT * FROM items WHERE id=? AND category IN ('material','packaging')", itemId);
+  if (!item) throw notFound("الصنف غير موجود أو ليس مادة أو تغليفًا.");
+  const due = isoStamp(dueDate, "تاريخ استحقاق أمر الشراء")?.slice(0, 10)
+    ?? bad("تاريخ استحقاق أمر الشراء مطلوب.");
+  const seq = count(db, "SELECT COUNT(*) AS n FROM purchase_orders") + 1;
+  const poCode = code ? text(code, "رمز أمر الشراء", {max: 64})
+    : `PO-${today().slice(0, 4)}-${String(seq).padStart(4, "0")}`;
+  if (one(db, "SELECT id FROM purchase_orders WHERE code=?", poCode))
+    throw conflict("رمز أمر الشراء مستخدم.");
+  const row = {id: randomUUID(), code: poCode, supplier_id: supplier.id, item_id: item.id,
+    ordered_qty: number(orderedQty, "الكمية المطلوبة", {min: 0.001, max: 1e9}),
+    unit_price: number(unitPrice, "سعر الوحدة", {min: 0, max: 1e12}),
+    currency: currency ? text(currency, "العملة", {max: 8}) : config.currency,
+    due_date: due,
+    po_date: (isoStamp(poDate, "تاريخ أمر الشراء", {required: false}) ?? nowIso()).slice(0, 10),
+    note: note ? text(note, "ملاحظة أمر الشراء", {max: 300}) : null, created_at: nowIso()};
+  insert(db, "purchase_orders", row);
+  audit(db, {user, action: "purchase.order.create", entity: "purchase_order", entityId: row.id,
+    detail: {code: poCode, supplier: supplier.code, item: item.code, ordered: row.ordered_qty,
+      unitPrice: row.unit_price, currency: row.currency, dueDate: due}, requestId});
+  return {...row, supplierCode: supplier.code, itemCode: item.code, uom: item.uom};
+}
+
+/** Supplier invoice or credit note, accepted only against a matching purchase order line. */
+export function recordSupplierInvoice(db, {document, poCode, quantity, amount, date, currency,
+  creditNote = false, user, requestId}) {
+  const order = one(db, "SELECT * FROM purchase_orders WHERE code=?",
+    text(poCode, "مرجع أمر الشراء", {max: 64}));
+  if (!order) throw notFound("أمر الشراء غير موجود.");
+  const doc = text(document, "مستند فاتورة المورد", {max: 100});
+  const isCredit = creditNote === true || creditNote === 1 || creditNote === "1";
+  if (one(db, "SELECT id FROM supplier_invoices WHERE document=? AND item_id=? AND is_credit_note=?",
+    doc, order.item_id, isCredit ? 1 : 0))
+    throw conflict("مستند الفاتورة مسجل مسبقًا لهذا الصنف.");
+  const row = {id: randomUUID(), document: doc, po_code: order.code, supplier_id: order.supplier_id,
+    item_id: order.item_id,
+    date: (isoStamp(date, "تاريخ الفاتورة", {required: false}) ?? nowIso()).slice(0, 10),
+    quantity: number(quantity, "الكمية المفوترة", {min: 0.001, max: 1e9}),
+    amount: number(amount, "قيمة الفاتورة", {min: 0, max: 1e15}),
+    currency: currency ? text(currency, "العملة", {max: 8}) : order.currency,
+    is_credit_note: isCredit ? 1 : 0};
+  insert(db, "supplier_invoices", row);
+  audit(db, {user, action: isCredit ? "purchase.invoice.credit" : "purchase.invoice.record",
+    entity: "purchase_order", entityId: order.id,
+    detail: {document: doc, poCode: order.code, quantity: row.quantity, amount: row.amount,
+      currency: row.currency}, requestId});
+  return {...row};
+}
+
+/**
+ * Purchase-side three-way match: purchase order -> goods receipt -> supplier invoice.
+ * Deliberately separate from the sales match: the documents, the tolerance and the
+ * accountable owner differ. A receipt row on the purchase order line carries the
+ * cumulative delivered/accepted/rejected quantity, so a partial delivery is a
+ * delivered quantity below the ordered one rather than a missing link.
+ */
+export function purchaseMatching(db, {from, to} = {}) {
+  const start = from ?? addDays(today(), -60);
+  const end = to ?? addDays(today(), 7);
+  const orders = many(db, `SELECT po.*, s.code AS supplier_code, s.name AS supplier_name,
+      i.code AS item_code, i.name AS item_name, i.uom FROM purchase_orders po
+    JOIN suppliers s ON s.id=po.supplier_id JOIN items i ON i.id=po.item_id
+    WHERE po.due_date BETWEEN ? AND ? ORDER BY po.due_date, po.code`, start, end);
+  const lines = orders.map(order => {
+    const receipts = many(db, `SELECT * FROM supplier_deliveries
+      WHERE document=? AND item_id=? ORDER BY received_at, id`, order.code, order.item_id);
+    const invoices = many(db, `SELECT * FROM supplier_invoices
+      WHERE po_code=? AND item_id=? AND supplier_id=? ORDER BY date, document`,
+    order.code, order.item_id, order.supplier_id);
+    const delivered = receipts.reduce((sum, row) => sum + Number(row.delivered), 0);
+    const accepted = receipts.reduce((sum, row) => sum + Number(row.accepted), 0);
+    const rejected = receipts.reduce((sum, row) => sum + Number(row.rejected), 0);
+    const receivedAt = receipts.map(row => row.received_at).filter(Boolean).sort().at(-1) ?? null;
+    const grossInvoices = invoices.filter(row => !Number(row.is_credit_note));
+    const creditNotes = invoices.filter(row => Number(row.is_credit_note));
+    const invoicedQty = grossInvoices.reduce((sum, row) => sum + Number(row.quantity), 0);
+    const invoicedValue = grossInvoices.reduce((sum, row) => sum + Number(row.amount), 0);
+    const creditedQty = creditNotes.reduce((sum, row) => sum + Number(row.quantity), 0);
+    const creditedValue = creditNotes.reduce((sum, row) => sum + Number(row.amount), 0);
+    const orderedQty = Number(order.ordered_qty);
+    const poUnitPrice = Number(order.unit_price);
+    const prices = grossInvoices.filter(row => Number(row.quantity) > 0).map(row => {
+      const unit = Number(row.amount) / Number(row.quantity);
+      return {document: row.document, unitPrice: round(unit, 4),
+        variancePct: poUnitPrice ? round((unit - poUnitPrice) / poUnitPrice * 100, 2) : null,
+        overTolerance: poUnitPrice ? Math.abs(unit - poUnitPrice) > Math.max(1, poUnitPrice * 0.02) : false};
+    });
+    const currencies = [...new Set([order.currency, ...invoices.map(row => row.currency)])];
+    const flags = [];
+    if (!receipts.length) flags.push("missing_receipt");
+    else if (delivered + purchaseTolerance < orderedQty) flags.push("short_delivered");
+    if (delivered > orderedQty + purchaseTolerance) flags.push("over_delivered");
+    if (rejected > purchaseTolerance) flags.push("quality_rejection");
+    if (!grossInvoices.length) flags.push("missing_invoice");
+    if (invoicedQty > delivered + purchaseTolerance) flags.push("over_invoiced");
+    if (grossInvoices.length && delivered - invoicedQty > purchaseTolerance) flags.push("unbilled_receipt");
+    if (prices.some(row => row.overTolerance)) flags.push("price_variance");
+    if (currencies.length > 1) flags.push("currency_mismatch");
+    return {
+      orderId: order.id, code: order.code, supplier: order.supplier_name, supplierCode: order.supplier_code,
+      item: order.item_name, itemCode: order.item_code, uom: order.uom, dueDate: order.due_date,
+      currency: order.currency, currencies, orderedQty, poUnitPrice,
+      orderedValue: round(orderedQty * poUnitPrice), receivedQty: round(delivered),
+      acceptedQty: round(accepted), rejectedQty: round(rejected), receivedAt,
+      invoiceQty: round(invoicedQty), invoiceValue: round(invoicedValue),
+      creditQty: round(creditedQty), creditValue: round(creditedValue),
+      netInvoiceValue: round(invoicedValue - creditedValue), priceVariance: prices,
+      receipts: receipts.map(row => ({document: row.document, ordered: Number(row.ordered),
+        delivered: Number(row.delivered), accepted: Number(row.accepted), rejected: Number(row.rejected),
+        dueDate: row.due_date, receivedAt: row.received_at})),
+      invoices: invoices.map(row => ({document: row.document, date: row.date,
+        quantity: Number(row.quantity), amount: Number(row.amount), currency: row.currency,
+        creditNote: Boolean(Number(row.is_credit_note))})),
+      state: flags.length ? flags[0] : "matched", flags,
+      acceptance: {blocked: flags.length > 0, reasons: flags},
+    };
+  });
+  const known = new Map(many(db, "SELECT code, item_id, supplier_id FROM purchase_orders")
+    .map(row => [row.code, row]));
+  const windowInvoices = many(db, `SELECT si.*, s.name AS supplier_name, i.name AS item_name
+    FROM supplier_invoices si JOIN suppliers s ON s.id=si.supplier_id JOIN items i ON i.id=si.item_id
+    WHERE si.date BETWEEN ? AND ? ORDER BY si.date, si.document`, start, end);
+  const unmatchedInvoices = windowInvoices.filter(row => {
+    const order = known.get(row.po_code);
+    return !order || order.item_id !== row.item_id || order.supplier_id !== row.supplier_id;
+  }).map(row => ({document: row.document, poCode: row.po_code, supplier: row.supplier_name,
+    item: row.item_name, date: row.date, quantity: Number(row.quantity), amount: Number(row.amount),
+    reason: "فاتورة مورد بلا أمر شراء مطابق للصنف والمورد"}));
+  const totals = lines.reduce((sum, row) => ({
+    orders: sum.orders + 1, orderedValue: sum.orderedValue + row.orderedValue,
+    invoiceValue: sum.invoiceValue + row.invoiceValue,
+    netInvoiceValue: sum.netInvoiceValue + row.netInvoiceValue,
+    matched: sum.matched + (row.state === "matched" ? 1 : 0),
+    flagged: sum.flagged + (row.state === "matched" ? 0 : 1),
+  }), {orders: 0, orderedValue: 0, invoiceValue: 0, netInvoiceValue: 0, matched: 0, flagged: 0});
+  return {from: start, to: end, lines, unmatchedInvoices,
+    totals: {...totals, orderedValue: round(totals.orderedValue), invoiceValue: round(totals.invoiceValue),
+      netInvoiceValue: round(totals.netInvoiceValue)},
+    policy: "مطابقة الشراء منفصلة عن مطابقة البيع: أمر شراء ← استلام ← فاتورة مورد، على مستوى بند الأمر. يُعبَّر عن الاستلام الجزئي بكمية مسلَّمة أقل من المطلوبة على السطر نفسه. تُقبل الفاتورة فقط إذا طابقت الصنف والمورد وأمر الشراء، ويُحجب اعتمادها عند نقص الاستلام أو الفاتورة أو اختلاف العملة أو تجاوز هامش السعر المعتمد، ويُظهر إشعار الدائن صافيًا دون أن يخفي نقص الاستلام." };
 }
 
 export function listSalesOrders(db, {status, customerId} = {}) {
