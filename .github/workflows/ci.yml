@@ -34,5 +34,5 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: bakerypulse/package-lock.json
-      - run: npm ci --omit=dev
+      - run: npm ci
       - run: npm test
