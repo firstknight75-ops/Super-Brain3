@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {count, insert, many, one, tx} from "../db.mjs";
+import {insert, many, one, tx} from "../db.mjs";
 import {config} from "../config.mjs";
 import {nowIso, today, addDays} from "../lib/time.mjs";
 import {bad, conflict, notFound, number, text, isoStamp} from "../lib/errors.mjs";
@@ -293,58 +293,67 @@ export function commercialProfitability(db, {from, to} = {}) {
 
 const purchaseTolerance = 0.001;
 
-/** Purchase order: the approved quantity and price the supplier must invoice against. */
-export function createPurchaseOrder(db, {code, supplierId, itemId, orderedQty, unitPrice, currency,
-  dueDate, poDate, note, user, requestId}) {
-  const supplier = one(db, "SELECT * FROM suppliers WHERE id=?", supplierId);
-  if (!supplier) throw notFound("المورد غير موجود.");
-  const item = one(db, "SELECT * FROM items WHERE id=? AND category IN ('material','packaging')", itemId);
-  if (!item) throw notFound("الصنف غير موجود أو ليس مادة أو تغليفًا.");
-  const due = isoStamp(dueDate, "تاريخ استحقاق أمر الشراء")?.slice(0, 10)
-    ?? bad("تاريخ استحقاق أمر الشراء مطلوب.");
-  const seq = count(db, "SELECT COUNT(*) AS n FROM purchase_orders") + 1;
-  const poCode = code ? text(code, "رمز أمر الشراء", {max: 64})
-    : `PO-${today().slice(0, 4)}-${String(seq).padStart(4, "0")}`;
-  if (one(db, "SELECT id FROM purchase_orders WHERE code=?", poCode))
-    throw conflict("رمز أمر الشراء مستخدم.");
-  const row = {id: randomUUID(), code: poCode, supplier_id: supplier.id, item_id: item.id,
-    ordered_qty: number(orderedQty, "الكمية المطلوبة", {min: 0.001, max: 1e9}),
-    unit_price: number(unitPrice, "سعر الوحدة", {min: 0, max: 1e12}),
-    currency: currency ? text(currency, "العملة", {max: 8}) : config.currency,
-    due_date: due,
-    po_date: (isoStamp(poDate, "تاريخ أمر الشراء", {required: false}) ?? nowIso()).slice(0, 10),
-    note: note ? text(note, "ملاحظة أمر الشراء", {max: 300}) : null, created_at: nowIso()};
-  insert(db, "purchase_orders", row);
-  audit(db, {user, action: "purchase.order.create", entity: "purchase_order", entityId: row.id,
-    detail: {code: poCode, supplier: supplier.code, item: item.code, ordered: row.ordered_qty,
-      unitPrice: row.unit_price, currency: row.currency, dueDate: due}, requestId});
-  return {...row, supplierCode: supplier.code, itemCode: item.code, uom: item.uom};
-}
-
-/** Supplier invoice or credit note, accepted only against a matching purchase order line. */
-export function recordSupplierInvoice(db, {document, poCode, quantity, amount, date, currency,
-  creditNote = false, user, requestId}) {
-  const order = one(db, "SELECT * FROM purchase_orders WHERE code=?",
-    text(poCode, "مرجع أمر الشراء", {max: 64}));
-  if (!order) throw notFound("أمر الشراء غير موجود.");
-  const doc = text(document, "مستند فاتورة المورد", {max: 100});
-  const isCredit = creditNote === true || creditNote === 1 || creditNote === "1";
-  if (one(db, "SELECT id FROM supplier_invoices WHERE document=? AND item_id=? AND is_credit_note=?",
-    doc, order.item_id, isCredit ? 1 : 0))
-    throw conflict("مستند الفاتورة مسجل مسبقًا لهذا الصنف.");
-  const row = {id: randomUUID(), document: doc, po_code: order.code, supplier_id: order.supplier_id,
-    item_id: order.item_id,
-    date: (isoStamp(date, "تاريخ الفاتورة", {required: false}) ?? nowIso()).slice(0, 10),
-    quantity: number(quantity, "الكمية المفوترة", {min: 0.001, max: 1e9}),
-    amount: number(amount, "قيمة الفاتورة", {min: 0, max: 1e15}),
-    currency: currency ? text(currency, "العملة", {max: 8}) : order.currency,
-    is_credit_note: isCredit ? 1 : 0};
-  insert(db, "supplier_invoices", row);
-  audit(db, {user, action: isCredit ? "purchase.invoice.credit" : "purchase.invoice.record",
-    entity: "purchase_order", entityId: order.id,
-    detail: {document: doc, poCode: order.code, quantity: row.quantity, amount: row.amount,
-      currency: row.currency}, requestId});
-  return {...row};
+/**
+ * Phase 1 of the purchase-side view: read only from the ERP-owned receipt leg
+ * (`supplier_deliveries`). It shows ordered vs delivered, accepted, rejected, lateness
+ * and rejection rate, and never reads purchase_orders or supplier_invoices, so the
+ * screen can stand before the ERP feed contract carries invoices and prices.
+ */
+export function purchaseDeliveries(db, {from, to} = {}) {
+  const start = from ?? addDays(today(), -60);
+  const end = to ?? addDays(today(), 7);
+  const rows = many(db, `SELECT sd.*, s.code AS supplier_code, s.name AS supplier_name,
+      i.code AS item_code, i.name AS item_name, i.uom FROM supplier_deliveries sd
+    JOIN suppliers s ON s.id=sd.supplier_id JOIN items i ON i.id=sd.item_id
+    WHERE sd.due_date BETWEEN ? AND ? ORDER BY sd.due_date, sd.document`, start, end);
+  const lines = rows.map(row => {
+    const ordered = Number(row.ordered);
+    const delivered = Number(row.delivered);
+    const accepted = Number(row.accepted);
+    const rejected = Number(row.rejected);
+    const receivedDate = row.received_at ? String(row.received_at).slice(0, 10) : null;
+    const reference = receivedDate ?? today();
+    const lateDays = Math.max(0, Math.round((Date.parse(`${reference}T00:00:00Z`)
+      - Date.parse(`${row.due_date}T00:00:00Z`)) / 86_400_000));
+    const flags = [];
+    if (!receivedDate) flags.push("not_received");
+    if (delivered + purchaseTolerance < ordered) flags.push("short_delivered");
+    if (delivered > ordered + purchaseTolerance) flags.push("over_delivered");
+    if (rejected > purchaseTolerance) flags.push("quality_rejection");
+    if (Math.abs(accepted + rejected - delivered) > purchaseTolerance) flags.push("quantity_mismatch");
+    if (lateDays > 0) flags.push(receivedDate ? "late_receipt" : "overdue");
+    return {
+      document: row.document, supplier: row.supplier_name, supplierCode: row.supplier_code,
+      item: row.item_name, itemCode: row.item_code, uom: row.uom,
+      dueDate: row.due_date, receivedAt: row.received_at, receivedDate,
+      ordered, delivered, accepted, rejected,
+      shortfall: round(Math.max(0, ordered - delivered)),
+      surplus: round(Math.max(0, delivered - ordered)),
+      fillRatePct: ordered ? round(delivered / ordered * 100, 2) : null,
+      rejectionPct: delivered ? round(rejected / delivered * 100, 2) : null,
+      acceptancePct: delivered ? round(accepted / delivered * 100, 2) : null,
+      lateDays, received: Boolean(receivedDate),
+      flags, state: flags[0] ?? "on_time",
+      acceptance: {blocked: flags.length > 0, reasons: flags},
+    };
+  });
+  const totals = lines.reduce((sum, row) => ({
+    deliveries: sum.deliveries + 1,
+    ordered: sum.ordered + row.ordered,
+    delivered: sum.delivered + row.delivered,
+    accepted: sum.accepted + row.accepted,
+    rejected: sum.rejected + row.rejected,
+    late: sum.late + (row.lateDays > 0 ? 1 : 0),
+    pending: sum.pending + (row.received ? 0 : 1),
+    flagged: sum.flagged + (row.flags.length ? 1 : 0),
+  }), {deliveries: 0, ordered: 0, delivered: 0, accepted: 0, rejected: 0, late: 0, pending: 0, flagged: 0});
+  return {from: start, to: end, lines, totals: {
+    ...totals,
+    ordered: round(totals.ordered), delivered: round(totals.delivered),
+    accepted: round(totals.accepted), rejected: round(totals.rejected),
+    fillRatePct: totals.ordered ? round(totals.delivered / totals.ordered * 100, 2) : null,
+    rejectionPct: totals.delivered ? round(totals.rejected / totals.delivered * 100, 2) : null,
+  }, policy: "المرحلة الأولى تقرأ supplier_deliveries وحدها: المطلوب مقابل المستلم والمقبول والمرفوض. التأخر = تاريخ الوصول − تاريخ الاستحقاق، وللتسليم غير المستلم يُحسب حتى اليوم. نسبة الرفض = المرفوض ÷ المستلم، ونسبة التوريد = المستلم ÷ المطلوب. لا تُقرأ أوامر الشراء ولا فواتير المورد في هذه المرحلة، فلا سعر ولا عملة ولا مطابقة مالية." };
 }
 
 /**
