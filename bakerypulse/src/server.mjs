@@ -6,7 +6,7 @@ import {fileURLToPath} from "node:url";
 import {openDb, one, many, count, getMeta, parse} from "./db.mjs";
 import {config} from "./config.mjs";
 import {authenticate, audit, createUser, listUsers, login, logout, requirePermission,
-  can, ROLE_LABELS, PERMISSION_LABELS, userView} from "./lib/auth.mjs";
+  can, assertLineScope, ROLE_LABELS, PERMISSION_LABELS, userView} from "./lib/auth.mjs";
 import {HttpError, forbidden, notFound, bad} from "./lib/errors.mjs";
 import {nowIso, today, addDays} from "./lib/time.mjs";
 import {seed} from "./seed.mjs";
@@ -20,9 +20,9 @@ import {inventoryView, suppliersScorecard, substitutes, shortageImpact, maintena
 import {latestCost, verifyCost} from "./lib/costing.mjs";
 import {reconciliation, listSubmissions, retrySubmission, submitActual, syncHold, erpAdapter} from "./services/erp.mjs";
 import {IMPORT_KINDS, prepare, commit, importHistory} from "./services/importer.mjs";
-import {detectBatchDeviations, flushOutbox, getCase, health as brainHealth, impactPreview,
-  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail} from "./services/brain.mjs";
-import {alternatives, storeScenarioRow} from "./services/scenarios.mjs";
+import {runManufacturingScenario, detectBatchDeviations, flushOutbox, getCase, health as brainHealth, impactPreview,
+  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail, factoryData, factoryShift, factoryOperation} from "./services/brain.mjs";
+import {scenarioFacts, storeScenarioRow} from "./services/scenarios.mjs";
 import {strategyView, createObjective, createKeyResult, createInitiative, setAttribution, decisionTrace} from "./services/strategy.mjs";
 import {kpis, byLine, pulse, costSummary, profitability, dashboardFilters} from "./services/analytics.mjs";
 import {ingestEvents, deviceStatus} from "./services/sync.mjs";
@@ -70,6 +70,7 @@ function routes() {
     lines: many(db, "SELECT * FROM lines ORDER BY code"),
     stages: many(db, "SELECT * FROM stages ORDER BY line_id, seq"),
     shifts: many(db, "SELECT * FROM shifts ORDER BY start_min"),
+    shiftPilotLine:config.shiftPilotLine,
     machines: many(db, "SELECT id, line_id, code, name, kind, criticality FROM machines ORDER BY line_id, code"),
     recipes: many(db, `SELECT r.id, r.code, r.name, r.item_id, rv.id AS version_id, rv.version, rv.status,
         rv.units_per_carton, rv.approved_at FROM recipes r LEFT JOIN recipe_versions rv ON rv.recipe_id=r.id
@@ -78,7 +79,7 @@ function routes() {
     importKinds: Object.fromEntries(Object.entries(IMPORT_KINDS).map(([key, value]) => [key,
       {label: value.label, hint: value.hint, fields: value.fields}])),
     integration: {
-      erp: {adapter: erpAdapter().name, baseUrlConfigured: Boolean(config.erp.baseUrl)},
+      erp: {adapter: erpAdapter().name, baseUrlConfigured: false},
       superBrain: brainConfigured(),
       seeded: getMeta(db, "seeded") === "1",
     },
@@ -175,8 +176,8 @@ function routes() {
   r("POST", "/api/batches/:id/holds", "quality.hold", async ({db, params, body, user, requestId}) => {
     const hold = placeHold(db, {batchId: params.id, qty: body.qty, reasonCode: body.reasonCode,
       note: body.note, user, requestId});
-    let erp;
-    try { erp = await syncHold(db, {batchId: params.id, holdId: hold.id, action: "hold", user, requestId}); }
+    let erp = {status:"read_only"};
+    try { if (erpAdapter().name === "mock") erp = await syncHold(db, {batchId: params.id, holdId: hold.id, action: "hold", user, requestId}); }
     catch (error) { erp = {status: "pending_send", error: error.message}; }
     return {...hold, erp};
   });
@@ -187,8 +188,8 @@ function routes() {
     const released = releaseHold(db, {holdId: params.id, note: body.note, evidence: body.evidence,
       approveConflict: body.approveConflict, user, requestId});
     const cost = writeCost(db, hold.batch_id, user, {reason: body.note});
-    let erp;
-    try { erp = await syncHold(db, {batchId: hold.batch_id, holdId: hold.id, action: "release", user, requestId}); }
+    let erp = {status:"read_only"};
+    try { if (erpAdapter().name === "mock") erp = await syncHold(db, {batchId: hold.batch_id, holdId: hold.id, action: "release", user, requestId}); }
     catch (error) { erp = {status: "pending_send", error: error.message}; }
     return {...released, erp, cost: {status: cost.status, costPerCarton: cost.costPerCarton}};
   });
@@ -197,6 +198,31 @@ function routes() {
 
   r("GET", "/api/trace/forward", "trace.read", ({db, query, user}) => traceForward(db, query.lot, user));
   r("GET", "/api/trace/backward", "trace.read", ({db, query, user}) => traceBackward(db, query.code, user));
+  r("POST", "/api/recall-drills", "recall.manage", async ({db,body,user}) => {
+    const startedAt = Date.now();
+    const lot = one(db,"SELECT id,lot_code FROM lots WHERE lot_code=?",String(body.lot ?? "").trim());
+    if (!lot) throw notFound("تشغيلة المادة غير موجودة.");
+    const scoped = many(db,`SELECT b.id,b.code,b.line_id,b.site_id,c.code AS customer
+      FROM batches b JOIN work_orders w ON w.id=b.work_order_id
+      LEFT JOIN customers c ON c.id=w.customer_id`).filter(row => {
+        try { assertLineScope(db,user,row.line_id,{siteId:row.site_id}); return true; }
+        catch (error) { if (error.status === 403) return false; throw error; }
+      });
+    const allowed = new Set(scoped.map(row => row.id));
+    // Traverse through hidden nodes inside the factory database but give the engine only visible IDs.
+    const affected = many(db,`WITH RECURSIVE affected(id) AS (
+      SELECT batch_id FROM batch_materials WHERE lot_id=? AND kind='consume'
+      UNION SELECT r.to_batch_id FROM reprocessing_links r JOIN affected a ON a.id=r.from_batch_id
+    ) SELECT id FROM affected`,lot.id);
+    const ids = new Map(affected.map(({id},index) => [id,allowed.has(id) ? id : `out-of-scope-${index}`]));
+    const roots = many(db,"SELECT DISTINCT batch_id FROM batch_materials WHERE lot_id=? AND kind='consume'",lot.id)
+      .map(row => ids.get(row.batch_id));
+    const links = many(db,"SELECT from_batch_id,to_batch_id FROM reprocessing_links")
+      .filter(row => ids.has(row.from_batch_id) && ids.has(row.to_batch_id))
+      .map(row => [ids.get(row.from_batch_id),ids.get(row.to_batch_id)]);
+    return factoryOperation({action:"recall",actor:user.id,lot:lot.lot_code,startedAt,
+      roots,batches:scoped.filter(row => ids.has(row.id)),links});
+  });
   r("GET", "/api/recalls", "trace.read", ({db}) => many(db, "SELECT * FROM recall_exercises ORDER BY opened_at DESC"));
   r("POST", "/api/recalls", "recall.manage", ({db, body, user, requestId}) =>
     openRecall(db, {code: body.code, title: body.title, batchIds: body.batchIds, user, requestId}));
@@ -227,6 +253,60 @@ function routes() {
   r("GET", "/api/costing/profitability", "cost.read", ({db, query}) =>
     profitability(db, {from: query.from, to: query.to}));
 
+  r("POST", "/api/factory-shifts", "batch.read", async ({db, body, user}) => {
+    if (!["review","sign","acknowledge"].includes(body.action)) throw bad("إجراء الوردية غير معروف.");
+    if (!["executive","production"].includes(user.role)) throw forbidden("تسليم الوردية متاح لمشرف الإنتاج والإدارة.");
+    const line = one(db,"SELECT id,site_id FROM lines WHERE id=?",String(body.line ?? ""));
+    if (!line) throw notFound("خط الإنتاج غير موجود.");
+    assertLineScope(db,user,line.id,{siteId:line.site_id});
+    if (config.shiftPilotLine && line.id !== config.shiftPilotLine)
+      throw forbidden("تسليم الوردية مفعّل حاليًا على خط التجربة.");
+    const input = {line:line.id,action:body.action,actor:user.id};
+    if (body.action === "acknowledge") return factoryShift({...input,handoverId:body.handoverId});
+    const facts = {
+      holds:many(db,`SELECT h.id,b.code AS batch,'الجودة' AS owner,NULL AS dueAt
+        FROM batch_holds h JOIN batches b ON b.id=h.batch_id WHERE b.line_id=? AND h.status='held'`,line.id),
+      failures:many(db,`SELECT q.id,b.code AS batch,'الجودة' AS owner,NULL AS dueAt
+        FROM quality_checks q JOIN batches b ON b.id=q.batch_id
+        WHERE b.line_id=? AND b.status<>'closed' AND q.result='fail' AND q.id=(
+          SELECT last.id FROM quality_checks last WHERE last.batch_id=q.batch_id
+          AND last.stage_id IS q.stage_id AND last.spec_id IS q.spec_id AND last.parameter=q.parameter
+          ORDER BY last.checked_at DESC,last.rowid DESC LIMIT 1)`,line.id),
+      orders:many(db,`SELECT b.id,b.code AS batch,'الإنتاج' AS owner,w.due_date AS dueAt
+        FROM batches b JOIN work_orders w ON w.id=b.work_order_id
+        WHERE b.line_id=? AND b.status<>'closed' AND w.due_date<?`,line.id,today()),
+    };
+    if (body.action === "review") return factoryShift({...input,facts});
+    const shift = one(db,"SELECT id,start_min,end_min FROM shifts WHERE id=? AND site_id=?",String(body.shift ?? ""),line.site_id);
+    if (!shift) throw bad("حدّد وردية من المعمل نفسه.");
+    const date = String(body.date ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || ![today(),addDays(today(),-1)].includes(date))
+      throw bad("حدّد تاريخ اليوم أو الأمس للوردية.");
+    const midnight = Date.parse(`${date}T00:00:00+03:00`);
+    const start = new Date(midnight + shift.start_min * 60_000).toISOString();
+    const endMinute = shift.end_min <= shift.start_min ? shift.end_min + 1440 : shift.end_min;
+    const end = new Date(midnight + endMinute * 60_000).toISOString();
+    const summary = {
+      outputs:many(db,`SELECT o.kind,o.uom AS unit,SUM(o.qty) AS quantity
+        FROM batch_outputs o JOIN batches b ON b.id=o.batch_id WHERE b.line_id=?
+        AND julianday(o.occurred_at)>=julianday(?) AND julianday(o.occurred_at)<julianday(?)
+        GROUP BY o.kind,o.uom ORDER BY o.kind,o.uom`,line.id,start,end),
+      downtimeMinutes:one(db,`SELECT COALESCE(ROUND(SUM(
+        (MIN(julianday(d.ended_at),julianday(?))-MAX(julianday(d.started_at),julianday(?)))*1440
+        ),2),0) AS minutes FROM batch_downtime d JOIN batches b ON b.id=d.batch_id
+        WHERE b.line_id=? AND julianday(d.ended_at)>julianday(?) AND julianday(d.started_at)<julianday(?)`,
+        end,start,line.id,start,end).minutes,
+    };
+    return factoryShift({...input,facts,summary,shift:`${date}:${shift.id}`,note:body.note ?? ""});
+  });
+  r("GET", "/api/factory-data", "import.data", () => factoryData());
+  r("POST", "/api/factory-data", "import.data", async ({body, db, user, requestId}) => {
+    const result = await factoryData(body);
+    audit(db, {user, action:"factory.source.upload", entity:"factory_source",
+      entityId:result.expectation.alertId ?? JSON.stringify([result.expectation.source,result.expectation.period]),
+      detail:{revision:result.expectation.revision,duplicate:result.duplicate},requestId});
+    return result;
+  });
   r("GET", "/api/erp/submissions", "cost.read", ({db, query}) =>
     listSubmissions(db, {status: query.status, batchId: query.batchId}));
   r("POST", "/api/erp/submissions", "erp.submit", ({db, body, user, requestId}) =>
@@ -265,18 +345,12 @@ function routes() {
   r("POST", "/api/cases/:id/scenario", "decision.read", async ({db, params, body, user, requestId}) => {
     const row = one(db, "SELECT * FROM decision_links WHERE sb_case_id=?", params.id);
     if (!row) throw notFound("القضية غير مرتبطة محليًا.");
-    const plan = alternatives(db, {batchId: row.batch_id, caseId: params.id});
-    let engine;
-    try {
-      const {attemptScenario} = await import("./services/brain.mjs");
-      engine = await attemptScenario(db, {caseId: params.id, batchId: row.batch_id});
-    } catch (error) {
-      engine = {available: false, error: error.message, code: error.code};
-    }
-    const scenario = {...plan, superBrainEngine: engine, selectedIndex: body.selectedIndex ?? null};
+    requirePermission(user,"decision.approve");
+    const facts=scenarioFacts(db,{batchId:row.batch_id});
+    const scenario=await runManufacturingScenario({caseId:params.id,facts,selectedIndex:body.selectedIndex,user});
     storeScenarioRow(db, {rowId: row.id, scenario, user});
     audit(db, {user, action: "decision.scenario", entity: "sb_case", entityId: params.id,
-      detail: {engine: scenario.engine, selected: scenario.selected?.name, superBrain: engine?.available ?? false}, requestId});
+      detail: {engine: scenario.engine, selected: scenario.selected?.name, superBrain: true, runId: scenario.runId}, requestId});
     return scenario;
   });
   const commandPermissions = {approve: "decision.approve", reject: "decision.approve", change: "decision.approve",
@@ -329,7 +403,7 @@ function routes() {
   r("GET", "/api/integration/status", "sync.read", async ({db}) => {
     const brain = await brainHealth();
     return {
-      erp: {adapter: erpAdapter().name, baseUrlConfigured: Boolean(config.erp.baseUrl)},
+      erp: {adapter: erpAdapter().name, baseUrlConfigured: false},
       superBrain: {...brainConfigured(), health: brain},
       outbox: {
         pending: count(db, "SELECT COUNT(*) AS n FROM sb_outbox WHERE status='pending'"),
@@ -347,8 +421,22 @@ function routes() {
   r("POST", "/api/integration/brain/sync", "integration.manage", async ({db, user, requestId}) =>
     flushOutbox(db, {user, requestId}));
   r("GET", "/api/sync/status", "sync.read", ({db, user}) => deviceStatus(db, user));
-  r("POST", "/api/sync/events", "sync.read", ({db, body, user, requestId}) =>
-    ingestEvents(db, {deviceId: body.deviceId, events: body.events, user, requestId}));
+  r("POST", "/api/sync/events", "sync.read", async ({db, body, user, requestId}) => {
+    if (!config.brain.clientKey) return ingestEvents(db, {deviceId:body.deviceId,events:body.events,user,requestId});
+    if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > 100)
+      throw bad("أرسل بين 1 و100 حدث.");
+    const valid = body.events.filter(event => typeof event?.clientEventId === "string" &&
+      event.clientEventId.trim().length && event.clientEventId.length <= 120);
+    const policy = valid.length ? await factoryOperation({action:"sync",actor:user.id,events:valid.map(event => ({
+      clientEventId:event.clientEventId,kind:String(event.kind ?? "unknown"),actor:event.actor,
+    }))}) : {rejected:[]};
+    const rejectedIds = new Set(policy.rejected.map(row => row.clientEventId));
+    const eligible = body.events.filter(event => !rejectedIds.has(event?.clientEventId));
+    const result = eligible.length ? ingestEvents(db,{deviceId:body.deviceId,events:eligible,user,requestId}) :
+      {accepted:0,duplicates:0,rejected:0,errors:[]};
+    return {...result,rejected:result.rejected + body.events.length - eligible.length,
+      errors:[...result.errors,...policy.rejected]};
+  });
 
   r("GET", "/api/summary/sample", "batch.read", ({db}) => {
     const rows = many(db, `SELECT b.code, b.status, b.planned_qty, b.id FROM batches b`);

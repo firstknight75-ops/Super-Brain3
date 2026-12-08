@@ -19,7 +19,7 @@ export async function renderQuality(target, ctx) {
   const batches = await api("/api/batches");
   target.innerHTML = `
     ${pageHeader("الجودة والحجز وسلامة الغذاء", "فحوص الاستلام والإنتاج وما قبل الإفراج، والحجز والإفراج، والتتبع والاستدعاء",
-      can("recall.manage") ? `<button class="btn primary" id="recall-new">تمرين استدعاء</button>` : "")}
+      can("recall.manage") ? `<button class="btn" id="lot-drill">تمرين موقوت من تشغيلة</button> <button class="btn primary" id="recall-new">تمرين استدعاء</button>` : "")}
     <div class="kpis" style="margin-bottom:14px">
       <div class="kpi ${quality.heldQty ? "danger" : "ok"}"><div class="label">كميات محجوزة</div>
         <div class="value">${integer(quality.heldQty)}</div><div class="hint">${quality.holds.length} حجز نشط</div></div>
@@ -71,6 +71,22 @@ export async function renderQuality(target, ctx) {
       </div>
     </div>`;
 
+  document.getElementById("lot-drill")?.addEventListener("click", () => {
+    openModal({title:"تمرين استدعاء موقوت",submitLabel:"تتبّع",
+      body:field("رمز تشغيلة المادة","lot",{required:true}),
+      onSubmit:async values => {
+        const report = await api("/api/recall-drills",{method:"POST",body:{lot:values.lot}});
+        closeModal();
+        openModal({title:"نتيجة التمرين",submitLabel:"إغلاق",wide:true,
+          body:`<p>الزمن ${integer(report.elapsedMs)} مللي ثانية · الدفعات المرئية ${report.batches.length}</p>
+            <p>ربط الشحنات غير المثبت ${report.missingShipmentLinks} · روابط دفعات غير متاحة ${report.missingBatchLinks}</p>
+            <p>عملاء أوامر الإنتاج المحتملون · ${esc(report.candidateCustomers.join("، ") || "غير متاح")}</p>
+            <p>تغطية روابط الشحن · ${report.coveragePercent === null ? "غير متاح" : esc(report.coveragePercent) + "%"}</p>
+            <p>العملاء المثبتون بالسجلات · ${esc(report.confirmedCustomers.join("، ") || "غير متاح")}</p>
+            <ul>${report.batches.map(batch => `<li>${esc(batch.code)}</li>`).join("")}</ul>
+            <p>مرجع التمرين ${esc(report.id)}</p>`,onSubmit:async () => closeModal()});
+      }});
+  });
   document.getElementById("recall-new")?.addEventListener("click", () => recallModal(batches, ctx));
   document.querySelectorAll("[data-release]").forEach(button => button.addEventListener("click", () => releaseModal(button.dataset.release, ctx)));
   document.querySelectorAll("[data-recall]").forEach(button => button.addEventListener("click", () => openRecall(button.dataset.recall)));
@@ -80,7 +96,7 @@ function releaseModal(holdId, ctx) {
   openModal({title: "الإفراج عن حجز", submitLabel: "إفراج بدليل",
     body: `${field("سبب الإفراج (12 محرفًا على الأقل)", "note", {type: "textarea", required: true})}
       ${field("مرجع الدليل", "evidence", {required: true, placeholder: "QC-RECHECK-01"})}
-      <div class="hintbox">يُحفظ أثر الإفراج مع الحساب المخول والدليل، ويُرسل إلى ERP. لا يُفرج عن كمية دون فحص ناجح.</div>`,
+      <div class="hintbox">يُحفظ أثر الإفراج مع الحساب المخول والدليل. لا يُفرج عن كمية دون فحص ناجح.</div>`,
     onSubmit: async values => {
       await api(`/api/holds/${holdId}/release`, {method: "POST", body: {note: values.note, evidence: values.evidence}});
       toast("أُفرج عن الحجز", "ok");
@@ -340,12 +356,13 @@ export async function renderMaintenance(target, ctx) {
 
 /* =============================== costing =============================== */
 export async function renderCosting(target, ctx) {
+  const simulateERP = store.bootstrap.integration.erp.adapter === "mock";
   const [cost, profit, submissions, recon] = await Promise.all([
     api("/api/costing"), api("/api/costing/profitability"), api("/api/erp/submissions"), api("/api/erp/reconciliation"),
   ]);
   target.innerHTML = `
-    ${pageHeader("التكلفة والمطابقة المالية", "تكلفة الدفعة والكرتونة، تفسير الفروق، الربحية، وإرسال الفعلي المعتمد إلى ERP",
-      can("erp.submit") ? `<button class="btn primary" id="send-erp">إرسال فعلي</button>` : "")}
+    ${pageHeader("التكلفة والمطابقة المالية", "تكلفة الدفعة والكرتونة وتفسير الفروق والربحية",
+      simulateERP && can("erp.submit") ? `<button class="btn primary" id="send-erp">إرسال فعلي</button>` : "")}
     <div class="kpis" style="margin-bottom:14px">
       <div class="kpi brand"><div class="label">إجمالي التكلفة</div><div class="value">${money(cost.totals.total)}</div>
         <div class="hint">${integer(cost.totals.cartons)} كرتونة مطابقة</div></div>
@@ -364,7 +381,7 @@ export async function renderCosting(target, ctx) {
               <td class="numeric">${decimal(row.cartons)}</td><td class="numeric">${money(row.total_cost)}</td>
               <td class="numeric">${money(row.standard_total)}</td><td class="numeric">${signed(row.variance_total)}</td>
               <td class="numeric">${row.cost_per_carton ? money(row.cost_per_carton) : "—"}</td>
-              <td>${row.cost_status !== "pending_approval" && can("erp.submit") ? `<button class="btn sm" data-send="${row.id}">ERP</button>` : ""}</td>
+              <td>${row.cost_status !== "pending_approval" && simulateERP && can("erp.submit") ? `<button class="btn sm" data-send="${row.id}">ERP</button>` : ""}</td>
             </tr>`).join("")}</tbody></table></div>
         </div>
         <div class="card"><div class="card-title"><h2>تفسير الفروق</h2></div>
@@ -392,7 +409,7 @@ export async function renderCosting(target, ctx) {
             <tbody>${submissions.slice(0, 12).map(row => `<tr><td class="mono small">${esc(row.batch_code ?? row.ref_key)}</td>
               <td>${badge(row.status)}${row.last_error ? `<div class="tiny muted">${esc(row.last_error)}</div>` : ""}</td>
               <td class="numeric">${row.attempts}</td>
-              <td>${["rejected", "pending_send"].includes(row.status) && can("erp.retry") ? `<button class="btn sm" data-retry="${row.id}">إعادة</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+              <td>${["rejected", "pending_send"].includes(row.status) && simulateERP && can("erp.retry") ? `<button class="btn sm" data-retry="${row.id}">إعادة</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
             : empty("لا إرسالات بعد.")}
           <div class="hintbox" style="margin-top:8px">الفعلي المعتمد فقط يُرسل. المفتاح الفريد يمنع إنشاء الحركة نفسها مرتين، والتصحيح بعد الإقفال يفتح تسوية مالية.</div>
         </div>
@@ -590,13 +607,24 @@ function showScenario(scenario, item, ctx) {
           <td class="numeric">${money(row.net)}</td><td class="numeric">${money(row.projectedCostPerCarton)}</td>
           <td class="small">${row.blockers.length ? row.blockers.map(esc).join("<br>") : row.constraints.map(esc).join("<br>")}</td></tr>`).join("")}</tbody></table></div>
       <div class="warnbox">محرك Super Brain: ${scenario.superBrainEngine?.available ? "متاح — نتيجة موثقة" : esc(scenario.superBrainEngine?.error ?? "غير متاح")}</div>
-      <div class="hintbox">${esc(scenario.note)}</div>`,
-    onSubmit: async () => { toast("حُفظت لقطة السيناريو في مسار القرار", "ok"); ctx.refresh(); }});
+      <div class="hintbox">${esc(scenario.note)}</div>
+      ${field("البديل المطلوب للاعتماد","selectedIndex",{
+        value:scenario.alternatives.findIndex(row=>row.id===scenario.selected?.id),
+        options:scenario.alternatives.flatMap((row,index)=>row.blockers.length?[]:[[index,row.name]]),
+      })}`,
+    onSubmit: async values => {
+      const selectedIndex=Number(values.selectedIndex);
+      if(scenario.alternatives[selectedIndex]?.id!==scenario.selected?.id){
+        await api(`/api/cases/${item.id}/scenario`,{method:"POST",body:{selectedIndex}});
+      }
+      toast("حُفظت لقطة البديل في Super Brain", "ok");
+      ctx.refresh();
+    }});
 }
 
 function approveModal(item, id, ctx) {
   openModal({title: "اعتماد القرار", submitLabel: "اعتماد وتكليف لاحق", wide: true,
-    hint: "ينفذ الاعتماد في Super Brain بحساب الشخص المخول، ويُربط بلقطة السيناريو الحالية.",
+    hint: "يعتمد Super Brain لقطة المقارنة المحفوظة لهذه النسخة من القضية.",
     body: `<div class="form-grid">
       ${field("الميزانية المعتمدة", "approvedBudget", {type: "number", value: item.budget, min: 0, required: true})}
       ${field("المستهدف (صافي الأثر)", "approvedTarget", {type: "number", value: item.expected, min: 0, required: true})}</div>
@@ -604,7 +632,7 @@ function approveModal(item, id, ctx) {
       <div class="hintbox">القضية v${item.version} · المرحلة ${esc(item.stageLabel)} · سياستها: اعتماد من الإدارة فقط.</div>`,
     onSubmit: async values => {
       await api(`/api/cases/${id}/command`, {method: "POST", body: {action: "approve", version: item.version,
-        approvedBudget: Number(values.approvedBudget), approvedTarget: Number(values.approvedTarget),
+        runId: item.link?.scenario?.runId, approvedBudget: Number(values.approvedBudget), approvedTarget: Number(values.approvedTarget),
         note: values.note || undefined}});
       toast("اعتُمد القرار في Super Brain", "ok");
       ctx.refresh();
@@ -847,6 +875,7 @@ export async function renderImport(target, ctx) {
   target.innerHTML = `
     ${pageHeader("استيراد بيانات ERP", "CSV أو Excel مُصدَّر: معاينة، ربط أعمدة، أخطاء لكل صف، ومجاميع مطابقة",
       `<button class="btn" id="download-samples">ملفات العينة</button>`)}
+    <section class="card" id="factory-data"></section>
     <div class="grid side">
       <div class="stack">
         <div class="card">
@@ -877,6 +906,7 @@ export async function renderImport(target, ctx) {
       </div>
     </div>`;
   drawPreview(kinds[state.kind], state, ctx);
+  void renderFactorySources(document.getElementById("factory-data"));
 
   document.getElementById("kind")?.addEventListener("change", event => {
     state.kind = event.target.value; state.preview = null; state.csvText = ""; ctx.refresh();
@@ -913,6 +943,52 @@ export async function renderImport(target, ctx) {
       state.preview = null; ctx.refresh();
     } catch (error) { toast(error.message, "error"); }
   });
+}
+
+async function renderFactorySources(panel) {
+  const labels = {missing:"ملف متأخر", incomplete:"بيانات ناقصة", complete:"مكتمل", awaiting:"بانتظار الموعد"};
+  const reconciliationLabels = {matched:"مطابق", mismatch:"توجد فروق",
+    reference_unavailable:"المرجع غير متاح أو غير مكتمل",input_incomplete:"بانتظار اكتمال الملف"};
+  const reasons = {invalid_value:"نوع قيمة غير صالح",value_mismatch:"قيمة مختلفة",
+    missing_reference_key:"مفتاح غير موجود في المرجع",missing_input_key:"مفتاح غير موجود في الملف"};
+  try {
+    const {expectations} = await api("/api/factory-data");
+    panel.innerHTML = `<h2>اكتمال مصادر ERP</h2>${expectations.length ? expectations.map((entry,index) =>
+      `<div class="split-list"><div><strong>${esc(entry.source)} · ${esc(entry.period)}</strong>
+        <div>المسؤول ${esc(entry.owner)} · الاستحقاق ${esc(at(entry.dueAt))}</div>
+        <div>${labels[entry.state]} · مفاتيح مفقودة ${entry.missingKeys.length} · صفوف غير صالحة ${entry.invalidRows.length}</div>
+        ${entry.missingKeys.length ? `<details><summary>المفاتيح المفقودة</summary>${esc(entry.missingKeys.join("، "))}</details>` : ""}
+        ${entry.invalidRows.length ? `<div>أرقام الصفوف ${esc(entry.invalidRows.join("، "))}</div>` : ""}
+        ${entry.reconciliation ? `<div>المطابقة · ${esc(reconciliationLabels[entry.reconciliation.state])}
+          · المرجع ${esc(entry.reconciliation.referenceSource)}${entry.reconciliation.referenceRevision
+            ? ` · الإصدار ${entry.reconciliation.referenceRevision}` : ""}</div>
+          ${entry.reconciliation.differenceCount ? `<details><summary>${entry.reconciliation.differenceCount} فرق</summary>
+            <ul>${entry.reconciliation.differences.map(row =>
+              `<li>${esc(row.key)} · ${esc(row.field)} · ${esc(reasons[row.reason])}
+                · الملف ${esc(row.actual ?? "—")} · المرجع ${esc(row.expected ?? "—")}</li>`).join("")}</ul>
+            ${entry.reconciliation.differenceCount > entry.reconciliation.differences.length ? "<p>تظهر أول 100 نتيجة.</p>" : ""}
+          </details>` : ""}` : ""}</div>
+        ${entry.folderOnly ? "<span>مرجع من مجلد ERP</span>" :
+          `<label class="field">رفع ملف JSON<input type="file" accept=".json" data-factory-source="${index}"></label>`}</div>`).join("")
+      : '<p>لم تُجدول مصادر بعد.</p>'}`;
+    panel.querySelectorAll("[data-factory-source]").forEach(input => input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const {source,period} = expectations[Number(input.dataset.factorySource)];
+      input.disabled = true;
+      try {
+        if (file.size > 256 * 1024) throw new Error("حجم الملف يتجاوز 256 كيلوبايت.");
+        await api("/api/factory-data",{method:"POST",body:{source,period,content:await file.text()}});
+        await renderFactorySources(panel);
+      } catch (error) {
+        toast(error.message,"error");
+        input.value = "";
+        input.disabled = false;
+      }
+    }));
+  } catch (error) {
+    panel.textContent = error.message;
+  }
 }
 
 function drawPreview(template, state, ctx) {

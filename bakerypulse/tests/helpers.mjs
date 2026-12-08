@@ -8,6 +8,7 @@ export async function startTestServer(name) {
   for (const suffix of ["", "-wal", "-shm"]) rmSync(dbPath + suffix, {force: true});
   process.env.BP_DB_PATH = dbPath;
   process.env.BP_SEED_DEMO = "0";
+  process.env.ERP_ADAPTER = "mock"; // Local simulator, never an ERP connection.
   process.env.BP_AUTOSYNC = "0";
   const {startServer} = await import("../src/server.mjs");
   const {seed} = await import("../src/seed.mjs");

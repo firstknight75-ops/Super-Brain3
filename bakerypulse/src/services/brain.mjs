@@ -72,6 +72,28 @@ async function accountSession(key) {
   return cookie;
 }
 
+export async function factoryData(body) {
+  const session = await accountSession("ingest");
+  const {data} = await call("factory-data", {session, ...(body ? {method:"POST",body} : {})});
+  return data;
+}
+
+export async function factoryOperation(body) {
+  const session = await accountSession("ingest");
+  return (await call("factory-operations",{method:"POST",body,session})).data;
+}
+
+export async function factoryShift(body) {
+  const session = await accountSession("ingest");
+  try {
+    return (await call("factory-shifts", {method:"POST",body,session})).data;
+  } catch (error) {
+    if ([409,422].includes(error.details?.status))
+      throw new HttpError(error.details.status,error.code,error.message);
+    throw error;
+  }
+}
+
 async function sessionFor(user) {
   const key = config.brain.roleMap[user.role] ?? "approve";
   return accountSession(key);
@@ -248,6 +270,12 @@ export async function command(db, {caseId, action, payload = {}, user, requestId
 
   const body = {id: caseId, action, version: snapshot.version, request: randomUUID(), note: payload.note};
   if (action === "approve") {
+    const link=one(db,"SELECT scenario FROM decision_links WHERE sb_case_id=?",caseId);
+    const scenario=parse(link?.scenario,null);
+    if(!scenario?.runId||scenario.provenance?.caseVersion!==snapshot.version||
+      (payload.runId!==undefined&&payload.runId!==scenario.runId))
+      throw conflict("احسب البديل من Super Brain لهذه النسخة من القضية قبل الاعتماد.");
+    body.runId=scenario.runId;
     body.approvedBudget = Number(payload.approvedBudget ?? snapshot.budget);
     body.approvedTarget = Number(payload.approvedTarget ?? snapshot.expected);
     if (!Number.isFinite(body.approvedBudget) || !Number.isFinite(body.approvedTarget)) {
@@ -263,7 +291,7 @@ export async function command(db, {caseId, action, payload = {}, user, requestId
   }
   const cycleSession = action === "retry" ? await accountSession("approve") : await sessionFor(user);
   await call("cycle", {method: "POST", session: cycleSession, body});
-  return finishCommand(db, caseId, action, user, requestId, {approvedBudget: body.approvedBudget, approvedTarget: body.approvedTarget});
+  return finishCommand(db, caseId, action, user, requestId, {runId:body.runId, approvedBudget: body.approvedBudget, approvedTarget: body.approvedTarget});
 }
 
 async function finishCommand(db, caseId, action, user, requestId, detail) {
@@ -293,26 +321,14 @@ async function finishCommand(db, caseId, action, user, requestId, detail) {
   return getCase(db, caseId);
 }
 
-export async function attemptScenario(db, {caseId, batchId}) {
-  const scenarioSession = await accountSession("approve");
-  try {
-    const {data} = await call(`cases/${encodeURIComponent(caseId)}/scenario?operation=comparison`, {
-      method: "POST", session: scenarioSession, body: {horizon: 7, cashBudget: 0, alternatives: []},
-    });
-    return {available: true, result: data};
-  } catch (error) {
-    return {available: false, error: error.message, code: error.code,
-      note: "محرك السيناريو في Super Brain يحتاج مدخلات موثقة (سلسلة طلب أو قيود مسار أو أسعار)."}
-  }
-}
-
-export function storeScenario(db, {caseId, scenario, user}) {
-  const link = one(db, "SELECT * FROM decision_links WHERE sb_case_id=?", caseId);
-  if (!link) throw notFound("رابط القرار غير موجود.");
-  db.prepare("UPDATE decision_links SET scenario=?, updated_at=? WHERE id=?")
-    .run(json(scenario), nowIso(), link.id);
-  audit(db, {user, action: "decision.scenario", entity: "sb_case", entityId: caseId,
-    detail: {engine: scenario.engine, selected: scenario.selected?.name}});
+export async function runManufacturingScenario({caseId,facts,selectedIndex,user}) {
+  const {data}=await call(`cases/${encodeURIComponent(caseId)}/scenario?operation=manufacturing`,{
+    method:"POST",session:await sessionFor(user),body:{...facts,selectedIndex},
+  });
+  if(!data.run_id||!data.result?.selected)
+    throw new HttpError(502,"BRAIN_RUN_MISSING","لم يحفظ Super Brain لقطة قابلة للاعتماد.");
+  return {...data.result,runId:data.run_id,provenance:data.provenance,
+    superBrainEngine:{available:true,engine:data.engine}};
 }
 
 export function linkCase(db, {caseId, initiativeId, keyResultId, user, requestId}) {

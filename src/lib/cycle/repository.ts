@@ -398,7 +398,7 @@ export function transact(command:Record<string,unknown>){
     if(prior)state.requests[request]=prior.fingerprint===fingerprint?JSON.stringify(command):"conflict";
     const mode=d.prepare("SELECT value FROM metadata WHERE key='mode'").get()?.value;
     const exempt=mode==="demo"&&d.prepare("SELECT value FROM metadata WHERE key='demo.exemptProofSeparation'").get()?.value==="true";
-    const isLab=state.cases.find(c=>c.id===command.id)?.approval?.operation==="case_lab";
+    const isLab=["case_lab","manufacturing"].includes(state.cases.find(c=>c.id===command.id)?.approval?.operation??"");
     const enforce=isLab||!exempt;
     if(!prior&&(command.action==="proof"||command.action==="measure")&&enforce){
       const record=d.prepare("SELECT * FROM source_evidence WHERE reference=? AND case_id=? AND kind=?").get(String(command.source),String(command.id),String(command.action));
@@ -426,6 +426,13 @@ export function transact(command:Record<string,unknown>){
         const {approvedBudget,approvedTarget}=command;
         if(!validDecisionIQD(approvedBudget)||!validDecisionIQD(approvedTarget,1))
           throw new CycleError(422,"ثبّت الميزانية وهدف القياس للنتيجة المعتمدة.");
+        if(run.operation==="manufacturing"){
+          const selected=JSON.parse(String(run.snapshot)).result?.selected;
+          if(!selected||selected.blockers?.length)
+            throw new CycleError(409,"اختر بديل تصنيع قابلاً للتنفيذ.");
+          if(approvedBudget<selected.cost)
+            throw new CycleError(422,"الميزانية المعتمدة أقل من تكلفة البديل المختار.");
+        }
         selectedCase.budget=approvedBudget;
         selectedCase.expected=approvedTarget;
       }
@@ -443,7 +450,7 @@ export function transact(command:Record<string,unknown>){
     if(!prior&&selectedCase&&command.action==="measure"){
       const referenceForMeasure=String(command.source??"").trim();
       const period=d.prepare("SELECT start_day,end_day FROM evidence_periods WHERE reference=?").get(referenceForMeasure);
-      if(selectedCase.approval?.operation==="case_lab"){
+      if(["case_lab","manufacturing"].includes(selectedCase.approval?.operation??"")){
         const origin=selectedCase.approval.provenance?.references??[];
         const forecastReference=d.prepare(`SELECT 1 FROM scenario_runs r,
           json_each(r.snapshot,'$.provenance.references') ref

@@ -22,9 +22,9 @@ export function recordEvidence(
   if(kind==="proof"&&process.env.SEZAR_COMMERCIAL==="1"&&
     !db.prepare('SELECT 1 FROM case_tasks WHERE case_id=? AND "role"=?').get(caseId,String(role)))
     throw new CycleError(422,"دور الإثبات غير مكلّف ضمن هذه القضية.");
-  const signedImpact=kind==="measure"&&typeof actual==="number"&&actual<0&&db.prepare(
+  const signedImpact=kind==="measure"&&typeof actual==="number"&&actual<0&&["case_lab","manufacturing"].includes(String(db.prepare(
     "SELECT json_extract(snapshot,'$.operation') AS operation FROM approved_choices WHERE case_id=? ORDER BY version DESC LIMIT 1"
-  ).get(caseId)?.operation==="case_lab";
+  ).get(caseId)?.operation));
   if (kind === "measure" && (typeof actual !== "number" || !Number.isFinite(actual) || (actual < 0&&!signedImpact))) {
     throw new CycleError(422, "راجع قيمة القياس.");
   }

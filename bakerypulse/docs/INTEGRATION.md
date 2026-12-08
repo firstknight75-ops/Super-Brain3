@@ -21,7 +21,7 @@
 | `POST /api/v1/observations` | رصد انحراف أو إثبات أو قياس | جلسة `ingest` |
 | `GET /api/v1/cycle` | قراءة القضايا والمهام والحالة | جلسة `approve` |
 | `POST /api/v1/cycle` | approve / assign / proof / measure / retry | جلسة الدور المناسب |
-| `POST /api/v1/cases/:id/scenario?operation=comparison` | محرك السيناريو | جلسة `approve` |
+| `POST /api/v1/cases/:id/scenario?operation=manufacturing` | محرك السيناريو | جلسة `approve` |
 
 ### الهوية والفصل
 
@@ -44,7 +44,7 @@ Cookie: <جلسة الحساب>
 1. **الكشف** — `detectBatchDeviations` يقارن تكلفة الدفعة/الكرتونة أو الهدر بخط الأساس المعتمد (تكلفة معيارية أو متوسط الخط). يُنشئ `deviations` ويضع رصدًا في `sb_outbox` بمفتاح `sb-observation:<deviationId>`.
 2. **الإرسال** — `POST /api/integration/brain/sync` يرسل الرصد بجلسة `ingest`. إن نجح، يحدّث `deviations.status=case_linked` ويستدعي `syncCase`.
 3. **فتح القضية** — Super Brain يفتح قضية أو يربط بالموضوع `cash`. يعيد `caseId`. يخزن BakeryPulse `sb_cases` و`decision_links` مع الدفعة والانحراف.
-4. **السيناريو** — `POST /api/cases/:id/scenario` يستدعي محرك Super Brain. عند نجاحه يُحفظ ناتجه؛ وعند `INVALID_INPUT` يُحفظ سبب التعذر ويُعرض محرك BakeryPulse المحلي `bakerypulse/line-economics-v1` بخمسة بدائل (خطة، تحويل خط، وردية إضافية، صيانة، مورد) مع تكلفة وأثر وافتراضات وقيود.
+4. **السيناريو** — `POST /api/cases/:id/scenario` يستدعي محرك Super Brain. يرسل وقائع الدفعة ومرجع التكلفة. يحسب Super Brain خمسة بدائل (خطة، تحويل خط، وردية إضافية، صيانة، مورد)، ويحفظ اللقطة ويُرجع `run_id` وإصدار القضية. عند تعذّر الحساب يرد الطلب بالخطأ ويستمر التشغيل المحلي. عند الاعتماد يُرسل المعرّف نفسه؛ تُرفض اللقطة القديمة أو البديل المانع أو الميزانية الأقل من كلفته. قياس الأثر المالي لبديل التصنيع هو صافي الأثر وفق دليل مستقل.
 5. **الاعتماد** — `approve` بميزانية ومستهدف وملاحظة. يُحفظ في `decision_links.decision` مع لقطة السيناريو.
 6. **التكليف** — `assign` بمهام لكل دور ومالك وموعد.
 7. **الإثبات** — `proof` من `production.lead` (دور sales) و`finance.lead` (دور finance). كل إثبات يحتاج مرجعًا فريدًا.

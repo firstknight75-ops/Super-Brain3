@@ -11,6 +11,37 @@
     }
   ],
   "paths": {
+    "/factory-data": {
+      "get": {
+        "operationId": "list_factory_source_expectations",
+        "summary": "List due dates, completeness findings and active alerts for factory source files",
+        "responses": {
+          "200": {"description": "Configured source and period expectations with their latest revision and findings"},
+          "403": {"description": "sources_admin permission required"}
+        }
+      },
+      "post": {
+        "operationId": "upload_factory_source_file",
+        "summary": "Validate and record a versioned read-only ERP snapshot",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["source", "period", "content"],
+            "properties": {
+              "source": {"type": "string"},
+              "period": {"type": "string"},
+              "content": {"type": "string", "description": "UTF-8 JSON snapshot contents, up to 256 KiB"}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {"description": "Latest completeness findings and duplicate flag"},
+          "403": {"description": "sources_admin permission required"},
+          "422": {"description": "Unknown expectation or invalid snapshot"}
+        }
+      }
+    },
     "/health": {
       "get": {
         "operationId": "get_health",
@@ -1087,7 +1118,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "description": "operation=manufacturing accepts documented batch cost and line facts, returns a persisted run_id and selected alternative, and requires that run_id at approval for BakeryPulse. Results are estimates; measurement is a net monetary impact."
       }
     },
     "/decision-core": {

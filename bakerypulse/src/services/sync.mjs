@@ -25,12 +25,15 @@ export function ingestEvents(db, {deviceId, events, user, requestId}) {
       result.errors.push({clientEventId: clientEventId || null, message: "معرّف الحدث مطلوب لمنع التكرار."});
       continue;
     }
-    const seen = one(db, "SELECT status FROM device_events WHERE client_event_id=?", clientEventId);
+    const seen = one(db, "SELECT status,error FROM device_events WHERE client_event_id=?", clientEventId);
     if (seen) {
-      result.duplicates += 1;
+      if (seen.status === "rejected") {
+        result.rejected++;
+        result.errors.push({clientEventId,message:seen.error});
+      } else result.duplicates++;
       continue;
     }
-    const kind = KINDS[event.kind];
+    const kind = Object.hasOwn(KINDS,event.kind) ? KINDS[event.kind] : null;
     if (!kind) {
       insert(db, "device_events", {id: randomUUID(), client_event_id: clientEventId, device_id: device,
         kind: String(event.kind ?? ""), payload: JSON.stringify(event.payload ?? {}),
@@ -49,15 +52,24 @@ export function ingestEvents(db, {deviceId, events, user, requestId}) {
       result.errors.push({clientEventId, message: "الصلاحية لا تسمح بهذا الحدث."});
       continue;
     }
+    if (event.actor != null && event.actor !== user.id) {
+      result.rejected++;
+      result.errors.push({clientEventId,message:"الحدث محفوظ لحساب مختلف."});
+      continue;
+    }
+    db.exec("SAVEPOINT offline_event");
     try {
       const payload = {...event.payload, occurredAt: event.occurredAt, clientEventId};
+      if (event.kind === "quality.check") payload.checkedAt = event.occurredAt;
       if (event.kind.startsWith("material.")) payload.kind = event.kind.split(".")[1];
       kind.run(db, {...payload, user, requestId});
       insert(db, "device_events", {id: randomUUID(), client_event_id: clientEventId, device_id: device,
         kind: event.kind, payload: JSON.stringify(event.payload ?? {}),
         occurred_at: safeTime(event.occurredAt), received_at: nowIso(), status: "accepted", error: null});
+      db.exec("RELEASE offline_event");
       result.accepted += 1;
     } catch (error) {
+      db.exec("ROLLBACK TO offline_event; RELEASE offline_event");
       insert(db, "device_events", {id: randomUUID(), client_event_id: clientEventId, device_id: device,
         kind: event.kind, payload: JSON.stringify(event.payload ?? {}),
         occurred_at: safeTime(event.occurredAt), received_at: nowIso(), status: "rejected",

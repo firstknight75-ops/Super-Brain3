@@ -1,4 +1,4 @@
-import {api, store, go, can, submitEvent, flushOfflineQueue, offlineCount} from "./store.js";
+import {api, store, go, can, submitEvent, flushOfflineQueue, offlineCount, offlineEvents} from "./store.js";
 import {esc, money, integer, decimal, pct, at, shortDay, badge, toast, openModal, closeModal,
   field, empty, pageHeader, progress, detailRow, signed} from "./ui.js";
 import {renderQuality, renderInventory, renderMaintenance, renderCosting, renderCases, renderCase, renderStrategy,
@@ -69,6 +69,7 @@ function showApp() {
       toast(`زامن ${integer(result.accepted + result.duplicates)} حدثًا محليًا`, "ok");
       route();
     }
+    if (result.rejected) toast(`أحداث تحتاج مراجعة · ${integer(result.rejected)}. بقيت محفوظة على الجهاز.`, "warn");
     refreshSync();
   }).catch(() => {});
 }
@@ -80,6 +81,7 @@ window.addEventListener("online", () => {
       toast(`زامن ${integer(result.accepted + result.duplicates)} حدثًا بعد عودة الاتصال`, "ok");
       route();
     }
+    if (result.rejected) toast(`أحداث تحتاج مراجعة · ${integer(result.rejected)}. بقيت محفوظة على الجهاز.`, "warn");
     refreshSync();
   }).catch(() => {});
 });
@@ -89,6 +91,21 @@ function tickClock() {
   const clock = document.getElementById("factory-clock");
   if (clock) clock.textContent = at(new Date().toISOString());
 }
+
+document.getElementById("sync-pill")?.addEventListener("click", () => {
+  if (!store.user) return;
+  const events = offlineEvents();
+  openModal({title:"أحداث الجهاز",submitLabel:"مزامنة الأحداث المعلّقة",
+    body:events.length ? `<ul>${events.map(event =>
+      `<li>${esc(event.kind)} · ${esc(at(event.occurredAt))} · ${esc(event.rejection ?? "بانتظار المزامنة")}</li>`).join("")}</ul>`
+      : "<p>لا أحداث محفوظة لهذا الحساب على الجهاز.</p>",
+    onSubmit:async () => {
+      const result = await flushOfflineQueue();
+      toast(`أُرسل ${integer(result.accepted + result.duplicates)} · محفوظ محليًا ${integer(offlineCount())}`, "ok");
+      closeModal();
+      await refreshSync();
+    }});
+});
 
 async function refreshSync() {
   const pill = document.getElementById("sync-pill");
@@ -143,6 +160,70 @@ async function route() {
 }
 
 /* ------------------------------- pulse ------------------------------- */
+function setupShiftBoard(panel) {
+  const {lines,shifts,today,shiftPilotLine} = store.bootstrap;
+  const allowed = lines.filter(line => !shiftPilotLine || line.id === shiftPilotLine)
+    .filter(line => store.user.role === "executive" ||
+    ((!store.user.siteId || line.site_id === store.user.siteId) &&
+      (!store.user.lineIds.length || store.user.lineIds.includes(line.id))));
+  if (!allowed.length) { panel.hidden = true; return; }
+  panel.innerHTML = `<h2>برج الاستثناءات وتسليم الوردية</h2>
+    <label class="field">خط الإنتاج<select>${allowed.map(line =>
+      `<option value="${esc(line.id)}">${esc(line.name)}</option>`).join("")}</select></label>
+    <div data-shift-results></div>`;
+  const select = panel.querySelector("select");
+  const result = panel.querySelector("[data-shift-results]");
+  const names = {hold:"حجز جودة", quality:"فحص فاشل", late:"دفعة متأخرة",
+    missing:"ملف ERP متأخر", incomplete:"بيانات ERP ناقصة",
+    mismatch:"فروق مطابقة ERP", reference_unavailable:"مرجع ERP غير متاح"};
+  const entries = rows => rows.map(row =>
+    `<li>${esc(names[row.kind] ?? row.kind)} · ${esc(row.subject)} · ${esc(row.owner)}
+      ${row.dueAt ? ` · ${esc(row.dueAt)}` : ""}
+      ${row.differences ? ` · فروق ${row.differences}` : ""}
+      ${row.missing != null ? ` · مفقود ${row.missing} · غير صالح ${row.invalid}` : ""}</li>`).join("");
+  let revision = 0;
+  async function draw() {
+    const current = ++revision;
+    const line = select.value;
+    const send = body => api("/api/factory-shifts",{method:"POST",body:{...body,line}});
+    result.textContent = "جارٍ تحميل الاستثناءات…";
+    try {
+      const {exceptions,handovers} = await send({action:"review"});
+      if (current !== revision) return;
+      result.innerHTML = `${exceptions.length ? `<ul>${entries(exceptions)}</ul>` : "<p>لا استثناءات مفتوحة.</p>"}
+        ${handovers.some(row => !row.recipient) ? "" : `<form>
+          <label class="field">الوردية<select name="shift" required>${shifts.filter(shift =>
+            shift.site_id === allowed.find(item => item.id === line)?.site_id).map(shift =>
+              `<option value="${esc(shift.id)}">${esc(shift.name)}</option>`).join("")}</select></label>
+          <label class="field">تاريخ الوردية<input type="date" name="date" value="${esc(today)}" required></label>
+          <label class="field">ملاحظات التسليم<textarea name="note" maxlength="2000"></textarea></label>
+          <button class="btn primary">توقيع التسليم</button></form>`}
+        ${handovers.map(row => `<details><summary>${esc(row.shift)} · ${row.recipient ? "تم الإقرار" : "بانتظار الإقرار"}</summary>
+          <p>${esc(row.note)}</p><p>وقت التوقيع ${esc(row.signed_at)}${row.acknowledged_at ? ` · الإقرار ${esc(row.acknowledged_at)}` : ""}</p>
+          ${row.summary ? `<p>مجموع مدد أحداث التوقف ${integer(row.summary.downtimeMinutes)} دقيقة</p>
+            <ul>${row.summary.outputs.map(item => `<li>${esc(STATUS_LABELS[item.kind] ?? item.kind)} · ${integer(item.quantity)} ${esc(item.unit)}</li>`).join("")}</ul>` : ""}
+          <ul>${entries(row.snapshot)}</ul>
+          ${!row.recipient && row.signer !== store.user.id ? `<button class="btn" data-ack="${esc(row.id)}">إقرار الاستلام</button>` : ""}</details>`).join("")}`;
+      const submit = async (button,body) => {
+        button.disabled = true;
+        try { await send(body); if (current === revision) await draw(); }
+        catch (error) { toast(error.message,"error"); button.disabled = false; }
+      };
+      const form = result.querySelector("form");
+      form?.addEventListener("submit",event => {
+        event.preventDefault();
+        void submit(event.submitter,{action:"sign",...Object.fromEntries(new FormData(form))});
+      });
+      result.querySelectorAll("[data-ack]").forEach(button => button.addEventListener("click",() =>
+        void submit(button,{action:"acknowledge",handoverId:button.dataset.ack})));
+    } catch (error) {
+      if (current === revision) result.textContent = error.message;
+    }
+  }
+  select.addEventListener("change",draw);
+  void draw();
+}
+
 async function renderPulse(target) {
   const [pulseData, kpiData] = await Promise.all([api("/api/pulse"), api("/api/kpis")]);
   crumbs(["BakeryPulse", "نبض المعمل"]);
@@ -158,6 +239,7 @@ async function renderPulse(target) {
         <button class="btn primary" id="open-new-batch">تشغيل دفعة جديدة</button>
       </div>
     </div>
+    ${["production","executive"].includes(store.user.role) ? `<section id="shift-board" class="card"></section>` : ""}
     <div class="kpis">
       <div class="kpi brand"><div class="label">الفعالية الكلية OEE</div><div class="value">${pct(t.oee)}</div>
         <div class="hint">إتاحة ${pct(kpi("availability")?.value)} · أداء ${pct(kpi("performance")?.value)}</div></div>
@@ -240,6 +322,8 @@ async function renderPulse(target) {
       </div>
     </div>`;
 
+  const shiftPanel = document.getElementById("shift-board");
+  if (shiftPanel) setupShiftBoard(shiftPanel);
   document.getElementById("open-plan")?.addEventListener("click", () => go("plan"));
   document.getElementById("open-new-batch")?.addEventListener("click", newBatchModal);
   document.getElementById("open-loss-batch")?.addEventListener("click", () => go(`batches/${loss.batch}`));
