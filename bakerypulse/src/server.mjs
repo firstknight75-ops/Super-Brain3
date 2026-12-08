@@ -16,6 +16,7 @@ import {createBatch, getBatch, listBatches, listWorkOrders, readiness, recordCor
 import {qualityDashboard, recordCheck, placeHold, releaseHold, openRecall, recallDetail,
   recordRecallRecovery, closeRecall, allergies, requireCheckedBeforeRelease, specsFor} from "./services/quality.mjs";
 import {ccpMonitor, plansFor, recordCcpCheck, verifyCcpCheck, requireCcpClear} from "./services/ccp.mjs";
+import {resolveScan, createCarton, linkCartonShipment, cartonTrace} from "./services/trace-scan.mjs";
 import {inventoryView, suppliersScorecard, substitutes, shortageImpact, maintenanceView,
   createMaintenanceOrder, closeMaintenanceOrder, energyView, recordEnergy} from "./services/warehouse.mjs";
 import {latestCost, verifyCost} from "./lib/costing.mjs";
@@ -209,6 +210,12 @@ function routes() {
 
   r("GET", "/api/trace/forward", "trace.read", ({db, query, user}) => traceForward(db, query.lot, user));
   r("GET", "/api/trace/backward", "trace.read", ({db, query, user}) => traceBackward(db, query.code, user));
+  r("GET", "/api/scan", "batch.read", ({db, query, user}) => resolveScan(db, {code: query.code, user}));
+  r("POST", "/api/batches/:id/cartons", "output.record", ({db, params, body, user, requestId}) =>
+    createCarton(db, {batchId: params.id, qty: body.qty, clientEventId: body.clientEventId, user, requestId}));
+  r("POST", "/api/cartons/:code/shipment", "output.record", ({db, params, body, user, requestId}) =>
+    linkCartonShipment(db, {code: params.code, document: body.document, user, requestId}));
+  r("GET", "/api/cartons/:code", "batch.read", ({db, params, user}) => cartonTrace(db, params.code, user));
   r("POST", "/api/recall-drills", "recall.manage", async ({db,body,user}) => {
     const startedAt = Date.now();
     const lot = one(db,"SELECT id,lot_code FROM lots WHERE lot_code=?",String(body.lot ?? "").trim());

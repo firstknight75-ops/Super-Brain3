@@ -135,6 +135,11 @@ CREATE TABLE IF NOT EXISTS ccp_checks(
   device_ref TEXT, evidence_ref TEXT, verdict TEXT NOT NULL, corrective_action TEXT,
   verification_ref TEXT, verified_at TEXT, verified_by TEXT, client_event_id TEXT UNIQUE);
 
+CREATE TABLE IF NOT EXISTS cartons(
+  id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, batch_id TEXT NOT NULL REFERENCES batches(id),
+  qty REAL NOT NULL, uom TEXT NOT NULL, packed_at TEXT NOT NULL, packed_by TEXT NOT NULL,
+  shipment_document TEXT, linked_at TEXT, client_event_id TEXT UNIQUE);
+
 CREATE TABLE IF NOT EXISTS recall_exercises(
   id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, title TEXT NOT NULL, opened_at TEXT NOT NULL,
   closed_at TEXT, status TEXT NOT NULL, notes TEXT, created_by TEXT);
@@ -285,6 +290,7 @@ CREATE INDEX IF NOT EXISTS idx_movements_lot ON stock_movements(lot_id, occurred
 CREATE INDEX IF NOT EXISTS idx_checks_batch ON quality_checks(batch_id);
 CREATE INDEX IF NOT EXISTS idx_ccp_checks_batch ON ccp_checks(batch_id, plan_id, measured_at);
 CREATE INDEX IF NOT EXISTS idx_ccp_plans_item ON ccp_plans(item_id, active);
+CREATE INDEX IF NOT EXISTS idx_cartons_batch ON cartons(batch_id, packed_at);
 CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity, entity_id);
 CREATE INDEX IF NOT EXISTS idx_sb_cases_batch ON sb_cases(batch_id);
 CREATE INDEX IF NOT EXISTS idx_outbox_status ON sb_outbox(status);
