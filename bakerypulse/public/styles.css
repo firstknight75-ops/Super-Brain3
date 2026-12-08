@@ -293,6 +293,16 @@ textarea { min-height: 78px; resize: vertical; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bar-row { grid-template-columns: 84px 1fr 78px; }
 }
+.spc-chart { width: 100%; overflow-x: auto; background: var(--bg-2); border-radius: 8px; padding: 4px; }
+.spc-chart svg { width: 100%; min-width: 520px; height: auto; display: block; }
+.spc-axis { stroke: var(--line-strong, #b9c6c2); stroke-width: 1; }
+.spc-limit { stroke: var(--warn); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.spc-control { stroke: var(--brand); stroke-width: 1; stroke-dasharray: 3 4; opacity: .65; }
+.spc-mean { stroke: var(--ok); stroke-width: 1.4; }
+.spc-point { fill: var(--brand); stroke: var(--surface); stroke-width: 1; }
+.spc-point.out { fill: var(--danger); }
+.spc-label { font-size: 9px; fill: var(--muted); direction: ltr; }
+
 @media (max-width: 560px) {
   .kpis { grid-template-columns: 1fr; }
   .grid.cols-3, .grid.cols-4 { grid-template-columns: 1fr; }

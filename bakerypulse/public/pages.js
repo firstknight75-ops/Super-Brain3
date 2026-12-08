@@ -853,13 +853,13 @@ function roleAllows(role, permission) {
   // Mirrors server-side defaults for display only; enforcement is always server-side.
   const map = {
     executive: "ALL",
-    planning: ["batch.read", "plan.read", "decision.read", "sync.read", "plan.write", "import.data", "batch.create", "batch.finish", "cost.read", "strategy.read", "inventory.read"],
+    planning: ["batch.read", "plan.read", "decision.read", "sync.read", "plan.write", "import.data", "batch.create", "batch.finish", "cost.read", "strategy.read", "inventory.read", "commercial.write"],
     production: ["batch.read", "plan.read", "decision.read", "sync.read", "batch.create", "batch.execute", "batch.finish", "batch.close", "output.record", "material.consume", "downtime.record", "cost.read", "decision.execute", "quality.check", "trace.read", "inventory.read", "maintenance.read"],
     operator: ["batch.read", "plan.read", "batch.execute", "output.record", "material.issue", "material.consume", "downtime.record", "quality.check", "sync.read"],
     quality: ["batch.read", "plan.read", "decision.read", "sync.read", "quality.check", "quality.hold", "quality.release", "trace.read", "recall.manage", "inventory.read", "batch.finish", "output.record"],
     warehouse: ["batch.read", "plan.read", "decision.read", "sync.read", "inventory.read", "inventory.write", "material.issue", "material.return", "trace.read", "supplier.read"],
     maintenance: ["batch.read", "plan.read", "decision.read", "sync.read", "maintenance.read", "maintenance.write", "downtime.record"],
-    finance: ["batch.read", "plan.read", "decision.read", "sync.read", "cost.read", "cost.verify", "erp.submit", "erp.retry", "decision.measure", "strategy.read", "inventory.read", "trace.read"],
+    finance: ["batch.read", "plan.read", "decision.read", "sync.read", "cost.read", "cost.verify", "erp.submit", "erp.retry", "decision.measure", "strategy.read", "inventory.read", "trace.read", "commercial.write"],
     admin: ["batch.read", "plan.read", "decision.read", "sync.read", "cost.read", "import.data", "integration.manage", "users.manage", "audit.read", "strategy.read", "inventory.read"],
   };
   if (map[role] === "ALL") return true;

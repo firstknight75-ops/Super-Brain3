@@ -3,15 +3,21 @@ import {esc, money, integer, decimal, pct, at, shortDay, badge, toast, openModal
   field, empty, pageHeader, progress, detailRow, signed} from "./ui.js";
 import {renderQuality, renderInventory, renderMaintenance, renderCosting, renderCases, renderCase, renderStrategy,
   renderAccess, renderImport} from "./pages.js";
+import {renderSchedule, renderProfitability, renderSpc, renderGolden, renderForecast} from "./insights.js";
 
 const NAV = [
   {route: "pulse", label: "نبض المعمل", ico: "◉", permission: "batch.read"},
   {route: "plan", label: "الخطة والأوامر", ico: "▤", permission: "plan.read"},
+  {route: "schedule", label: "الجدولة", ico: "▥", permission: "plan.read"},
   {route: "batches", label: "تشغيل الدفعات", ico: "◈", permission: "batch.read"},
   {route: "quality", label: "الجودة والحجز", ico: "✓", permission: "batch.read"},
+  {route: "spc", label: "ضبط العمليات SPC", ico: "∿", permission: "quality.check"},
+  {route: "golden", label: "الدفعة الذهبية", ico: "★", permission: "batch.read"},
   {route: "inventory", label: "المخازن والتتبع", ico: "▦", permission: "inventory.read"},
   {route: "maintenance", label: "الصيانة والطاقة", ico: "⚙", permission: "maintenance.read"},
+  {route: "forecast", label: "تنبؤ الصيانة", ico: "⚠", permission: "maintenance.read"},
   {route: "costing", label: "التكلفة والمطابقة", ico: "₪", permission: "cost.read"},
+  {route: "profitability", label: "ربحية الطلبات", ico: "↗", permission: "cost.read"},
   {route: "cases", label: "قضايا القرار", ico: "◬", permission: "decision.read"},
   {route: "strategy", label: "الاستراتيجية", ico: "◭", permission: "strategy.read"},
   {route: "import", label: "استيراد ERP", ico: "⇩", permission: "import.data"},
@@ -166,6 +172,11 @@ async function route() {
   try {
     if (section === "pulse") await renderPulse(target);
     else if (section === "plan") await renderPlan(target);
+    else if (section === "schedule") await renderSchedule(target, {refresh: route});
+    else if (section === "profitability") await renderProfitability(target, {refresh: route});
+    else if (section === "spc") await renderSpc(target, {refresh: route});
+    else if (section === "golden") await renderGolden(target, {refresh: route});
+    else if (section === "forecast") await renderForecast(target);
     else if (section === "batches" && id) await renderBatch(target, id);
     else if (section === "batches") await renderBatches(target);
     else if (section === "quality") await renderQuality(target, {refresh: route});

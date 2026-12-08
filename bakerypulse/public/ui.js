@@ -20,7 +20,7 @@ export const shortDay = iso => iso ? String(iso).slice(0, 10) : "—";
 export const minuteSpan = value => value === null || value === undefined ? "—" : `${integer(value)} د`;
 
 export const STATUS_LABELS = {
-  prepared: "تجهيز", running: "قيد التشغيل", paused: "متوقفة", finished: "منتهية", reviewed: "مراجعة", closed: "مقفلة",
+  prepared: "تجهيز", running: "قيد التشغيل", paused: "متوقفة", finished: "منتهية", reviewed: "مراجعة", closed: "مقفلة", merged: "مدموجة",
   open: "مفتوح", held: "محجوزة", released: "مُفرج عنها", pass: "ناجح", fail: "فاشل",
   documented: "موثقة", estimated: "تقديرية", pending_approval: "بانتظار اعتماد", needs_reconciliation: "يحتاج تسوية",
   accepted: "مقبول", rejected: "مرفوض", pending_send: "بانتظار الإرسال", sent: "أُرسل",
