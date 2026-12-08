@@ -224,6 +224,18 @@ CREATE TABLE IF NOT EXISTS supplier_deliveries(
   received_at TEXT, ordered REAL NOT NULL, delivered REAL NOT NULL,
   accepted REAL NOT NULL, rejected REAL NOT NULL, UNIQUE(document, item_id));
 
+CREATE TABLE IF NOT EXISTS purchase_orders(
+  id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, supplier_id TEXT NOT NULL REFERENCES suppliers(id),
+  item_id TEXT NOT NULL REFERENCES items(id), ordered_qty REAL NOT NULL, unit_price REAL NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'IQD', due_date TEXT NOT NULL, po_date TEXT, note TEXT,
+  created_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS supplier_invoices(
+  id TEXT PRIMARY KEY, document TEXT NOT NULL, po_code TEXT NOT NULL,
+  supplier_id TEXT NOT NULL REFERENCES suppliers(id), item_id TEXT NOT NULL REFERENCES items(id),
+  date TEXT NOT NULL, quantity REAL NOT NULL, amount REAL NOT NULL, currency TEXT NOT NULL DEFAULT 'IQD',
+  is_credit_note INTEGER NOT NULL DEFAULT 0, UNIQUE(document, item_id, is_credit_note));
+
 CREATE TABLE IF NOT EXISTS equipment(
   id TEXT PRIMARY KEY, machine_id TEXT NOT NULL REFERENCES machines(id), code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL, installed_at TEXT, criticality TEXT NOT NULL DEFAULT 'normal');
