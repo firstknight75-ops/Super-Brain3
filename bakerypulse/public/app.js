@@ -511,6 +511,8 @@ async function renderBatches(target) {
 
 async function renderBatch(target, id) {
   const batch = await api(`/api/batches/${id}`);
+  // Lineage is additive: without it the page still renders the batch.
+  const lineage = await api(`/api/batches/${id}/lineage`).catch(() => null);
   const tab = store.batchTab ?? "overview";
   crumbs(["BakeryPulse", "تشغيل الدفعات", batch.code]);
   const t = batch.totals;
@@ -546,6 +548,7 @@ async function renderBatch(target, id) {
       <div class="kpi ${(cost?.variance_total ?? 0) > 0 ? "danger" : "ok"}"><div class="label">فرق التكلفة</div>
         <div class="value">${cost ? signed(cost.variance_total) : "—"}</div><div class="hint">المعيار ${cost ? money(cost.standard_total) : "—"}</div></div>
     </div>
+    ${splitMergeCard(batch, lineage)}
     <div class="tabs" id="batch-tabs">
       ${[["overview", "التنفيذ"], ["materials", "المواد"], ["outputs", "الإنتاج والهدر"], ["downtime", "التوقفات"],
         ["quality", "الجودة والحجز"], ["cost", "التكلفة"], ["decision", "القرار والتتبع"]]
@@ -558,6 +561,8 @@ async function renderBatch(target, id) {
   }));
   document.querySelectorAll("[data-transition]").forEach(button => button.addEventListener("click", () =>
     transition(batch, button.dataset.transition)));
+  document.getElementById("split-batch")?.addEventListener("click", () => splitBatchModal(batch));
+  document.getElementById("merge-batch")?.addEventListener("click", () => mergeBatchModal(batch));
 
   const panel = document.getElementById("batch-panel");
   if (tab === "overview") { panel.innerHTML = batchOverview(batch); ensureBindings(batch, id); }
@@ -571,6 +576,121 @@ async function renderBatch(target, id) {
   }
   if (tab === "cost") { panel.innerHTML = batchCost(batch); bindCost(batch, id); }
   if (tab === "decision") { panel.innerHTML = batchDecision(batch); bindDecision(batch, id); }
+}
+
+/** Split/merge entry point and lineage of a batch, shown on every batch page. */
+function splitMergeCard(batch, lineage) {
+  const editable = batch.status === "prepared" && can("batch.create");
+  const nodes = lineage?.nodes ?? [];
+  const hasLineage = nodes.length > 1;
+  const groups = [...(lineage?.splitGroups ?? []).map(group =>
+    `<div class="split-list"><span>تقسيم ${esc(group.parentCode ?? "—")}</span>
+      <strong>${integer(group.original)} → ${integer(group.retained)} + ${integer(group.children.length)} أجزاء</strong></div>`),
+  ...(lineage?.mergeGroups ?? []).map(group =>
+    `<div class="split-list"><span>دمج في ${esc(group.targetCode ?? "—")}</span>
+      <strong>${integer(group.before)} + ${integer(group.sources.length)} دفعة = ${integer(group.total)}</strong></div>`)].join("");
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="card-title"><h2>تقسيم ودمج الدفعات</h2>
+      <div class="actions">
+        ${hasLineage ? badge(lineage.balanced ? "ok" : "danger",
+          lineage.balanced ? "الكميات متوازنة" : "اختلال في الكميات") : ""}
+        ${editable ? `<button class="btn sm" id="split-batch">تقسيم الدفعة</button>
+          <button class="btn sm" id="merge-batch">دمج دفعات</button>` : ""}
+      </div></div>
+    ${editable
+      ? `<div class="hintbox" style="margin-bottom:10px">التقسيم والدمج متاحان قبل بدء التشغيل فقط؛ تسجيل أي مادة أو إنتاج أو فحص يُقفلهما للحفاظ على دقة التتبع.</div>`
+      : hasLineage ? "" : `<p class="muted small">لا يوجد تقسيم أو دمج لهذه الدفعة، ولا يمكن تعديلها في حالتها الحالية.</p>`}
+    ${hasLineage ? `<div class="table-wrap"><table>
+      <thead><tr><th>الدفعة</th><th>الحالة</th><th>المخطط</th><th>الكمية النافذة</th></tr></thead>
+      <tbody>${nodes.map(node => `<tr>
+        <td>${node.id === batch.id ? `<strong class="mono">${esc(node.code)}</strong> <span class="tiny muted">هذه الدفعة</span>`
+          : `<a class="mono" href="#/batches/${esc(node.id)}">${esc(node.code)}</a>`}</td>
+        <td>${badge(node.status)}</td><td class="numeric">${decimal(node.plannedQty)}</td>
+        <td class="numeric">${decimal(node.effectiveQty)}${node.status === "merged"
+          ? `<div class="tiny muted">محوّلة إلى الدفعة الهدف</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
+      ${groups}` : ""}
+  </div>`;
+}
+
+function splitBatchModal(batch) {
+  const planned = Number(batch.planned_qty);
+  let parts = 2;
+  const partRow = (index, value = "") => `<label class="field">${index === 1
+      ? `الجزء الأول (يبقى في ${esc(batch.code)})` : `الجزء ${integer(index)}`}
+      <input name="qty${index}" type="number" min="0.001" step="any" required data-part="${index}" value="${value}" /></label>`;
+  const form = openModal({title: `تقسيم الدفعة — ${batch.code}`, submitLabel: "تنفيذ التقسيم", wide: true,
+    hint: `الكمية المخططة ${integer(planned)} ${batch.item_uom ?? "وحدة"}. مجموع الأجزاء يجب أن يساويها تمامًا، والجزء الأول يبقى في الدفعة الأصلية.`,
+    body: `<div class="hintbox" style="margin-bottom:10px">الأجزاء الأخرى تُنشأ كدفعات جديدة برموز ${esc(batch.code)}-S1، ${esc(batch.code)}-S2 …
+        وتبقى مرتبطة بالأصل في سجل التتبع.</div>
+      <div class="form-grid" id="split-parts">${partRow(1, planned)}${partRow(2)}</div>
+      <div class="row" style="margin-top:10px;align-items:center">
+        <button type="button" class="btn sm" id="split-add">إضافة جزء</button>
+        <span class="tiny muted" id="split-sum"></span></div>
+      ${field("سبب التقسيم", "reason", {type: "textarea", required: false,
+        placeholder: "توزيع على ورديتين، فصل دفعة تجريبية…"})}`,
+    onSubmit: async values => {
+      const quantities = Object.entries(values)
+        .filter(([key, value]) => /^qty\d+$/.test(key) && String(value).trim() !== "")
+        .map(([, value]) => Number(value));
+      if (quantities.length < 2) throw new Error("أدخل جزأين على الأقل.");
+      if (quantities.some(value => !(value > 0))) throw new Error("كل جزء يحتاج كمية أكبر من صفر.");
+      const total = quantities.reduce((sum, value) => sum + value, 0);
+      if (Math.abs(total - planned) > 0.01) {
+        throw new Error(`مجموع الأجزاء ${decimal(total)} لا يساوي الكمية المخططة ${decimal(planned)}.`);
+      }
+      const result = await api(`/api/batches/${batch.id}/split`, {method: "POST",
+        body: {quantities, reason: values.reason || undefined}});
+      toast(`قُسمت الدفعة إلى ${integer(quantities.length)} أجزاء`, "ok");
+      await reloadBatch(result.parent?.id ?? batch.id);
+    }});
+  const total = () => [...form.querySelectorAll("[data-part]")]
+    .reduce((sum, input) => sum + (Number(input.value) || 0), 0);
+  const showTotal = () => {
+    const node = document.getElementById("split-sum");
+    if (!node) return;
+    const value = total();
+    const diff = Math.round((value - planned) * 1000) / 1000;
+    node.textContent = `المجموع ${decimal(value)} من ${decimal(planned)}${diff === 0 ? " — مطابق" : ` — الفرق ${decimal(diff)}`}`;
+  };
+  form.addEventListener("input", showTotal);
+  document.getElementById("split-add")?.addEventListener("click", () => {
+    parts += 1;
+    document.getElementById("split-parts")?.insertAdjacentHTML("beforeend", partRow(parts));
+    showTotal();
+  });
+  showTotal();
+}
+
+async function mergeBatchModal(batch) {
+  const batches = await api("/api/batches");
+  const candidates = batches.filter(row => row.id !== batch.id && row.status === "prepared"
+    && row.work_order_code === batch.work_order_code);
+  if (!candidates.length) {
+    toast("لا توجد دفعات مجهزة أخرى على نفس أمر التصنيع لدمجها.", "warn");
+    return;
+  }
+  openModal({title: `دمج دفعات — ${batch.code}`, submitLabel: "تنفيذ الدمج", wide: true,
+    hint: "الدمج يجمع كميات الدفعات المجهزة على نفس الأمر والخط والوردية ونسخة الوصفة، وتُحفظ المصادر بحالة «مدموجة» في سجل التتبع.",
+    body: `<div class="hintbox" style="margin-bottom:10px">الدفعة الحالية ${esc(batch.code)} مشمولة في الدمج بمقدار ${integer(batch.planned_qty)} وحدة.</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>تضمين</th><th>الدفعة</th><th>الصنف</th><th>المخطط</th></tr></thead>
+        <tbody>${candidates.map(row => `<tr>
+          <td><input type="checkbox" name="batch_${esc(row.id)}" value="${esc(row.id)}" aria-label="تضمين ${esc(row.code)}" /></td>
+          <td class="mono">${esc(row.code)}</td><td>${esc(row.item_name)}</td>
+          <td class="numeric">${integer(row.planned_qty)}</td></tr>`).join("")}</tbody></table></div>
+      ${field("الدفعة الهدف (تبقى وتستقبل الكميات)", "targetId", {required: true,
+        options: [[batch.id, `${batch.code} — هذه الدفعة`], ...candidates.map(row => [row.id, row.code])], value: batch.id})}
+      ${field("سبب الدمج", "reason", {type: "textarea", required: true,
+        placeholder: "توحيد دفعات صغيرة قبل بدء التشغيل"})}`,
+    onSubmit: async values => {
+      const batchIds = [batch.id, ...Object.entries(values)
+        .filter(([key]) => key.startsWith("batch_")).map(([, value]) => value)];
+      if (batchIds.length < 2) throw new Error("اختر دفعة واحدة على الأقل بجانب الدفعة الحالية.");
+      const result = await api("/api/batches/merge", {method: "POST",
+        body: {batchIds, targetId: values.targetId, reason: values.reason}});
+      toast(`دُمجت ${integer(result.merged.length)} دفعة في ${result.target.code}`, "ok");
+      await reloadBatch(result.target.id);
+    }});
 }
 
 function batchOverview(batch) {
