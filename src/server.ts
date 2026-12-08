@@ -65,7 +65,7 @@ async function dispatch(input:IncomingMessage,requestId:string){
     return failure(401,"CLIENT_AUTH_REQUIRED","بيانات اعتماد التطبيق مطلوبة.");
   headers.delete("x-super-brain-key");
 
-  const accessPaths=["login","logout","session","activation","profile","password","permissions","users","page-visibility"];
+  const accessPaths=["login","logout","session","activation","profile","password","permissions","users","page-visibility","audit-verify","audit-checkpoint"];
   const resource=name==="access"&&identifier&&accessPaths.includes(identifier)?identifier:null;
   const caseScenario=name==="cases"&&identifier&&operation==="scenario";
   const route=resource&&!operation?access:caseScenario?scenario:

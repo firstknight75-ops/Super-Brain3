@@ -15,6 +15,7 @@ import {createBatch, getBatch, listBatches, listWorkOrders, readiness, recordCor
   currentRecipeVersion} from "./services/execution.mjs";
 import {qualityDashboard, recordCheck, placeHold, releaseHold, openRecall, recallDetail,
   recordRecallRecovery, closeRecall, allergies, requireCheckedBeforeRelease, specsFor} from "./services/quality.mjs";
+import {ccpMonitor, plansFor, recordCcpCheck, verifyCcpCheck, requireCcpClear} from "./services/ccp.mjs";
 import {inventoryView, suppliersScorecard, substitutes, shortageImpact, maintenanceView,
   createMaintenanceOrder, closeMaintenanceOrder, energyView, recordEnergy} from "./services/warehouse.mjs";
 import {latestCost, verifyCost} from "./lib/costing.mjs";
@@ -185,6 +186,7 @@ function routes() {
     const hold = one(db, "SELECT * FROM batch_holds WHERE id=?", params.id);
     if (!hold) throw notFound("الحجز غير موجود.");
     requireCheckedBeforeRelease(db, hold.batch_id);
+    requireCcpClear(db, hold.batch_id);
     const released = releaseHold(db, {holdId: params.id, note: body.note, evidence: body.evidence,
       approveConflict: body.approveConflict, user, requestId});
     const cost = writeCost(db, hold.batch_id, user, {reason: body.note});
@@ -195,6 +197,15 @@ function routes() {
   });
   r("GET", "/api/quality", "batch.read", ({db, user}) => qualityDashboard(db, user));
   r("GET", "/api/quality/allergens", "batch.read", ({db}) => allergies(db));
+
+  r("GET", "/api/ccp/plans", "batch.read", ({db, query}) => plansFor(db, {itemId: query.itemId}));
+  r("GET", "/api/batches/:id/ccp", "batch.read", ({db, params, user}) => ccpMonitor(db, params.id, user));
+  r("POST", "/api/batches/:id/ccp-checks", "quality.check", ({db, params, body, user, requestId}) =>
+    recordCcpCheck(db, {batchId: params.id, planId: body.planId, value: body.value, measuredAt: body.measuredAt,
+      deviceRef: body.deviceRef, evidenceRef: body.evidenceRef, clientEventId: body.clientEventId, user, requestId}));
+  r("POST", "/api/ccp-checks/:id/verify", "quality.release", ({db, params, body, user, requestId}) =>
+    verifyCcpCheck(db, {checkId: params.id, correctiveAction: body.correctiveAction,
+      verificationRef: body.verificationRef, user, requestId}));
 
   r("GET", "/api/trace/forward", "trace.read", ({db, query, user}) => traceForward(db, query.lot, user));
   r("GET", "/api/trace/backward", "trace.read", ({db, query, user}) => traceBackward(db, query.code, user));

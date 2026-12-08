@@ -120,6 +120,21 @@ CREATE TABLE IF NOT EXISTS batch_holds(
   held_by TEXT NOT NULL, released_at TEXT, released_by TEXT, release_note TEXT,
   erp_sync_state TEXT NOT NULL DEFAULT 'local');
 
+CREATE TABLE IF NOT EXISTS ccp_plans(
+  id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, item_id TEXT NOT NULL REFERENCES items(id),
+  stage_id TEXT, hazard TEXT NOT NULL, parameter TEXT NOT NULL, unit TEXT NOT NULL,
+  min_value REAL, max_value REAL, target_value REAL, frequency_minutes INTEGER NOT NULL,
+  escalation_minutes INTEGER NOT NULL DEFAULT 30, hold_scope TEXT NOT NULL DEFAULT 'batch',
+  plan_version INTEGER NOT NULL, approved_by TEXT NOT NULL, approved_at TEXT NOT NULL,
+  effective_from TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+
+CREATE TABLE IF NOT EXISTS ccp_checks(
+  id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES ccp_plans(id),
+  batch_id TEXT NOT NULL REFERENCES batches(id), value REAL NOT NULL, unit TEXT,
+  measured_at TEXT NOT NULL, recorded_at TEXT NOT NULL, recorded_by TEXT NOT NULL,
+  device_ref TEXT, evidence_ref TEXT, verdict TEXT NOT NULL, corrective_action TEXT,
+  verification_ref TEXT, verified_at TEXT, verified_by TEXT, client_event_id TEXT UNIQUE);
+
 CREATE TABLE IF NOT EXISTS recall_exercises(
   id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, title TEXT NOT NULL, opened_at TEXT NOT NULL,
   closed_at TEXT, status TEXT NOT NULL, notes TEXT, created_by TEXT);
@@ -268,6 +283,8 @@ CREATE INDEX IF NOT EXISTS idx_outputs_batch ON batch_outputs(batch_id, kind);
 CREATE INDEX IF NOT EXISTS idx_materials_batch ON batch_materials(batch_id, kind);
 CREATE INDEX IF NOT EXISTS idx_movements_lot ON stock_movements(lot_id, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_checks_batch ON quality_checks(batch_id);
+CREATE INDEX IF NOT EXISTS idx_ccp_checks_batch ON ccp_checks(batch_id, plan_id, measured_at);
+CREATE INDEX IF NOT EXISTS idx_ccp_plans_item ON ccp_plans(item_id, active);
 CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity, entity_id);
 CREATE INDEX IF NOT EXISTS idx_sb_cases_batch ON sb_cases(batch_id);
 CREATE INDEX IF NOT EXISTS idx_outbox_status ON sb_outbox(status);

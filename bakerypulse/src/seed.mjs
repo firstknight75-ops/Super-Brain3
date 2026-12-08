@@ -184,6 +184,22 @@ export function seed(db, {force = false} = {}) {
       approved_by: "الجودة", sample_plan: "عينة كل 30 دقيقة (5 وحدات)"});
   }
 
+  // خطط CCP اصطناعية معلنة لبيانات العرض؛ الحدود والتواتر تُعتمد من خطة HACCP للمصنع قبل التشغيل.
+  const ccpPlans = [
+    ["CCP-BAKE-BISC", "BISC-CHOC", "حرارة الخبز", "°C", 160, 180, 170, 60, 30],
+    ["CCP-BAKE-WAF", "WAF-VAN", "حرارة صفائح الويفر", "°C", 150, 175, 165, 60, 30],
+    ["CCP-METAL-CRO", "CRO-BUT", "كشف المعادن", "mm", 0, 0.8, 0, 120, 45],
+  ];
+  const ccpPlanIds = {};
+  for (const [code, product, parameter, unit, min, max, target, frequency, escalation] of ccpPlans) {
+    ccpPlanIds[code] = randomUUID();
+    insert(db, "ccp_plans", {id: ccpPlanIds[code], code, item_id: itemIds[product], stage_id: null,
+      hazard: "خطر أحيائي/فيزيائي", parameter, unit, min_value: min, max_value: max, target_value: target,
+      frequency_minutes: frequency, escalation_minutes: escalation, hold_scope: "batch", plan_version: 1,
+      approved_by: "لجنة HACCP (بيانات عرض)", approved_at: `${addDays(t, -200)}T08:00:00.000Z`,
+      effective_from: `${addDays(t, -200)}`, active: 1});
+  }
+
   const lots = {};
   const lotPlan = [
     ["FLOUR", "LOT-FL-2611", 5000, 1180, "SUP-MILL", addDays(t, 90)],
@@ -374,6 +390,16 @@ export function seed(db, {force = false} = {}) {
   insert(db, "energy_readings", {id: randomUUID(), line_id: lineIds["BISC-L1"], batch_id: b4.id, kwh: 640,
     source: "meter", allocation_basis: null, period_start: t, period_end: t,
     recorded_at: isoAt(t, 960), recorded_by: operatorUser});
+
+  const qualityUser = one(db, "SELECT id FROM users WHERE username='quality.lead'").id;
+  const ccpCheck = (batchId, plan, value, at, reference) => insert(db, "ccp_checks", {
+    id: randomUUID(), plan_id: ccpPlanIds[plan], batch_id: batchId, value, unit: "\u00b0C",
+    measured_at: at, recorded_at: at, recorded_by: qualityUser, device_ref: "DEMO-DEVICE",
+    evidence_ref: reference, verdict: "pass"});
+  ccpCheck(b1.id, "CCP-BAKE-BISC", 172, isoAt(yesterday, 540), "CCP-BISC-01");
+  ccpCheck(b2.id, "CCP-BAKE-WAF", 165, isoAt(t, 470), "CCP-WAF-01");
+  ccpCheck(b3.id, "CCP-METAL-CRO", 0.2, isoAt(t, 520), "CCP-CRO-01");
+  ccpCheck(b4.id, "CCP-BAKE-BISC", 172, nowIso(), "CCP-BISC-02");
 
   const cost1 = computeBatchCost(db, b1.id, {computedBy: "seed"});
   const cost2 = computeBatchCost(db, b2.id, {computedBy: "seed"});

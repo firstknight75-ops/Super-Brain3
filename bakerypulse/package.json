@@ -11,7 +11,7 @@
     "start": "node --env-file-if-exists=.env src/server.mjs",
     "seed": "node --env-file-if-exists=.env src/seed.mjs --reset",
     "demo": "node --env-file-if-exists=.env src/seed.mjs --reset --serve",
-    "test": "node --test --test-concurrency=1 tests/core.test.mjs tests/workflow.test.mjs tests/integration.test.mjs tests/samples.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/core.test.mjs tests/workflow.test.mjs tests/integration.test.mjs tests/samples.test.mjs tests/ccp.test.mjs",
     "test:superbrain": "node --test --test-concurrency=1 tests/superbrain.test.mjs",
     "test:browser": "node --test --test-concurrency=1 tests/browser.test.mjs",
     "test:all": "npm test && npm run test:browser && npm run test:superbrain"
