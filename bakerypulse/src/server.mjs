@@ -6,7 +6,8 @@ import {fileURLToPath} from "node:url";
 import {openDb, one, many, count, getMeta, parse} from "./db.mjs";
 import {config} from "./config.mjs";
 import {authenticate, audit, createUser, listUsers, login, logout, requirePermission,
-  can, assertLineScope, ROLE_LABELS, PERMISSION_LABELS, userView} from "./lib/auth.mjs";
+  can, assertLineScope, ROLE_LABELS, PERMISSION_LABELS, userView,
+  isLoginLocked, failedLoginDelayMs, invalidateUserSessions} from "./lib/auth.mjs";
 import {HttpError, forbidden, notFound, bad} from "./lib/errors.mjs";
 import {nowIso, today, addDays} from "./lib/time.mjs";
 import {seed} from "./seed.mjs";
@@ -464,6 +465,41 @@ function routes() {
       detail: {username: body.username, role: body.role, lineIds: body.lineIds ?? []}, requestId});
     return {id};
   });
+
+  const invalidateSessionsHandler = ({db, params, user, requestId}) => {
+    const targetId = params.id ?? user?.id;
+    if (params.id && (!user || (user.role !== "executive" && user.role !== "admin" && user.id !== params.id))) {
+      throw forbidden("لا يمكنك إبطال جلسات هذا المستخدم.");
+    }
+    const revoked = invalidateUserSessions(db, targetId);
+    audit(db, {user, action: "users.sessions.invalidate", entity: "user", entityId: targetId,
+      detail: {revoked}, requestId});
+    return {revoked};
+  };
+  r("POST", "/api/users/:id/invalidate-sessions", "users.manage", invalidateSessionsHandler);
+  r("POST", "/api/users/:id/revoke-sessions", "users.manage", invalidateSessionsHandler);
+  r("DELETE", "/api/users/:id/sessions", "users.manage", invalidateSessionsHandler);
+  r("POST", "/api/auth/invalidate-sessions", null, ({db, user, requestId}) => {
+    if (!user) throw new HttpError(401, "UNAUTHENTICATED", "الجلسة غير صالحة.");
+    const revoked = invalidateUserSessions(db, user.id);
+    audit(db, {user, action: "auth.sessions.invalidate", entity: "user", entityId: user.id,
+      detail: {revoked}, requestId});
+    return {revoked};
+  });
+  r("POST", "/api/auth/revoke-sessions", null, ({db, user, requestId}) => {
+    if (!user) throw new HttpError(401, "UNAUTHENTICATED", "الجلسة غير صالحة.");
+    const revoked = invalidateUserSessions(db, user.id);
+    audit(db, {user, action: "auth.sessions.invalidate", entity: "user", entityId: user.id,
+      detail: {revoked}, requestId});
+    return {revoked};
+  });
+  r("POST", "/api/auth/logout-all", null, ({db, user, requestId}) => {
+    if (!user) throw new HttpError(401, "UNAUTHENTICATED", "الجلسة غير صالحة.");
+    const revoked = invalidateUserSessions(db, user.id);
+    audit(db, {user, action: "auth.sessions.invalidate", entity: "user", entityId: user.id,
+      detail: {revoked}, requestId});
+    return {revoked};
+  });
   r("GET", "/api/audit", "audit.read", ({db, query}) => many(db, `SELECT * FROM audit_log
     ${query.entity ? "WHERE entity=?" : ""} ORDER BY at DESC LIMIT 200`, ...(query.entity ? [query.entity] : []))
     .map(row => ({...row, detail: parse(row.detail, null)})));
@@ -609,7 +645,22 @@ export function createHandler(db) {
       if (url.pathname === "/api/auth/login" && req.method === "POST") {
         const body = await readBody(req);
         if (!user && !body.username) throw new HttpError(401, "UNAUTHENTICATED", "بيانات الدخول مطلوبة.");
-        const result = login(db, {username: body.username, password: body.password, ip});
+        const username = String(body.username ?? "");
+        const lock = isLoginLocked(db, username, ip);
+        if (lock.locked) {
+          return send(res, 429, {error: "تم تجاوز عدد محاولات الدخول؛ حاول لاحقًا.", code: "TOO_MANY_ATTEMPTS",
+            retryAfter: lock.retryAfter}, {"Retry-After": String(lock.retryAfter)});
+        }
+        let result;
+        try {
+          result = login(db, {username: body.username, password: body.password, ip});
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 401) {
+            const delay = failedLoginDelayMs(db, username, ip);
+            if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+          }
+          throw error;
+        }
         audit(db, {user: result.user, action: "auth.login", entity: "user", entityId: result.user.id, ip, requestId});
         const maxAge = config.sessionHours * 3600;
         const cookie = `bp_session=${encodeURIComponent(result.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secureCookies ? "; Secure" : ""}`;

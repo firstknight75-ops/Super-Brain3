@@ -315,6 +315,11 @@ CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL, expires_at TEXT NOT NULL, ip TEXT);
 
+CREATE TABLE IF NOT EXISTS login_attempts(
+  id TEXT PRIMARY KEY, username TEXT NOT NULL, ip TEXT, attempted_at TEXT NOT NULL,
+  success INTEGER NOT NULL DEFAULT 0, user_id TEXT REFERENCES users(id));
+CREATE INDEX IF NOT EXISTS login_attempts_username_ip ON login_attempts(username, ip, attempted_at);
+
 CREATE TABLE IF NOT EXISTS audit_log(
   id TEXT PRIMARY KEY, at TEXT NOT NULL, user_id TEXT, username TEXT, role TEXT,
   action TEXT NOT NULL, entity TEXT NOT NULL, entity_id TEXT, detail TEXT, ip TEXT, request_id TEXT);
