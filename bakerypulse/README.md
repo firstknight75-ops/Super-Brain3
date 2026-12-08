@@ -83,7 +83,7 @@ npm run demo          # يبذر قاعدة العرض ثم يخدمها على 
 ## الاختبارات
 
 ```bash
-npm test               # 26 اختبارًا: النواة، سير العمل، التكامل، ملفات العينة، CCP، المسح، دورة الدفعات والجواز، التحليلات التجارية، شاشاتها، واجهة تقسيم/دمج الدفعات، وفجوة الورديات
+npm test               # 27 اختبارًا: النواة، سير العمل، التكامل، ملفات العينة، CCP، المسح، دورة الدفعات والجواز، التحليلات التجارية، شاشاتها، واجهة تقسيم/دمج الدفعات، وفجوة الورديات
 npm run test:browser   # متصفح Chromium: إنتاج/توقف، انقطاع الخادم، مزامنة مرة واحدة
 npm run test:superbrain # دورة Super Brain حقيقية عبر HTTP (تحتاج خادمًا وبيانات اعتماد)
 npm run test:all
@@ -121,7 +121,7 @@ npx playwright install chromium
 | 15 تقسيم/دمج دفعات بتوازن كميات، وجواز عام لا يصدر قبل قبول تمرين استدعاء | [tests/batch-lifecycle.test.mjs](tests/batch-lifecycle.test.mjs) |
 | 16 ربحية ثلاثية المطابقة، SPC، دفعة ذهبية، جدولة محدودة الطاقة، وصيانة تنبؤية | [tests/commercial-intel.test.mjs](tests/commercial-intel.test.mjs) |
 | 17 شاشات الجدولة والربحية وSPC والدفعة الذهبية وتنبؤ الصيانة بالعربية RTL | [tests/insights-ui.test.mjs](tests/insights-ui.test.mjs) |
-| 18 توزيع الجدولة داخل ورديتين 06–10 و14–18 دون استخدام فجوة 10–14 | [tests/scheduling-shifts.test.mjs](tests/scheduling-shifts.test.mjs) |
+| 18 توزيع الجدولة داخل ورديتين 06–10 و14–18 دون استخدام فجوة 10–14، ووردية ليلية 22–06 طاقتها عبر تاريخين دون فجوة نهارية | [tests/scheduling-shifts.test.mjs](tests/scheduling-shifts.test.mjs) |
 | 19 واجهة تقسيم ودمج الدفعات بالعربية RTL من صفحة الدفعة عبر `/split` و`/merge` | [tests/batch-split-merge-ui.test.mjs](tests/batch-split-merge-ui.test.mjs) |
 
 ## البنية
