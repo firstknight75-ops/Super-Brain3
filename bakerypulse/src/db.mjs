@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS quality_checks(
   result TEXT NOT NULL, checked_at TEXT NOT NULL, checked_by TEXT NOT NULL,
   evidence_ref TEXT, note TEXT, client_event_id TEXT);
 
+CREATE TABLE IF NOT EXISTS ccp_checks(
+  check_id TEXT PRIMARY KEY REFERENCES quality_checks(id), batch_id TEXT NOT NULL REFERENCES batches(id),
+  state TEXT NOT NULL, decision TEXT, resolved_at TEXT, resolved_by TEXT, evidence TEXT);
+CREATE INDEX IF NOT EXISTS ccp_batch_state ON ccp_checks(batch_id,state);
+
 CREATE TABLE IF NOT EXISTS batch_holds(
   id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES batches(id), qty REAL NOT NULL,
   reason_code TEXT NOT NULL, note TEXT, status TEXT NOT NULL, held_at TEXT NOT NULL,

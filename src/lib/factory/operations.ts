@@ -1,11 +1,13 @@
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
+import {ccpRequest,evaluateCcp} from "./ccp";
 import {db} from "../cycle/repository";
 import {reconciledFactoryRows} from "./source-files";
 
 const id = z.string().min(1).max(120);
 const batch = z.object({id,code:id,customer:id.nullable()});
 export const operationsRequest = z.discriminatedUnion("action",[
+  ccpRequest,
   z.object({action:z.literal("sync"),actor:id,events:z.array(z.object({
     clientEventId:id,kind:id,actor:id.optional(),
   })).min(1).max(100)}),
@@ -17,6 +19,7 @@ type Operation = z.infer<typeof operationsRequest>;
 const offlineKinds = new Set(["output.record","material.consume","material.issue","downtime.record","quality.check"]);
 
 export function handleFactoryOperation(request: Operation) {
+  if (request.action === "ccp") return evaluateCcp(request);
   if (request.action === "sync") return {
     rejected:request.events.flatMap(event => {
       const message = event.actor && event.actor !== request.actor ? "الحدث محفوظ لحساب مختلف." :

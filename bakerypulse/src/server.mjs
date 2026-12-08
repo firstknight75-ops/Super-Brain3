@@ -1,3 +1,4 @@
+import {evaluatePendingCcp,resolveCcp} from "./services/ccp.mjs";
 import {createServer} from "node:http";
 import {readFile, stat} from "node:fs/promises";
 import {extname, join, normalize, resolve} from "node:path";
@@ -167,10 +168,15 @@ function routes() {
     return cost;
   });
 
-  r("POST", "/api/batches/:id/quality-check", "quality.check", ({db, params, body, user, requestId}) =>
-    recordCheck(db, {batchId: params.id, stageId: body.stageId, specId: body.specId, parameter: body.parameter,
+  r("POST", "/api/batches/:id/quality-check", "quality.check", async ({db, params, body, user, requestId}) => {
+    const check = recordCheck(db, {batchId: params.id, stageId: body.stageId, specId: body.specId, parameter: body.parameter,
       value: body.value, unit: body.unit, result: body.result, evidenceRef: body.evidenceRef,
-      note: body.note, checkedAt: body.checkedAt, user, requestId}));
+      note: body.note, checkedAt: body.checkedAt, user, requestId});
+    if (config.ccpSpecId) await evaluatePendingCcp(db);
+    return {...check,ccp:one(db,"SELECT state FROM ccp_checks WHERE check_id=?",check.id)?.state ?? null};
+  });
+  r("POST", "/api/quality/ccp/:id/resolve", "quality.release", ({db,params,body,user,requestId}) =>
+    resolveCcp(db,{checkId:params.id,user,requestId,evidence:body.evidence}));
   r("GET", "/api/quality/specs", "quality.check", ({db, query}) =>
     specsFor(db, {itemId: query.itemId, stageId: query.stageId}));
   r("POST", "/api/batches/:id/holds", "quality.hold", async ({db, params, body, user, requestId}) => {
@@ -264,6 +270,14 @@ function routes() {
     const input = {line:line.id,action:body.action,actor:user.id};
     if (body.action === "acknowledge") return factoryShift({...input,handoverId:body.handoverId});
     const facts = {
+      ccp:many(db,`SELECT c.check_id AS id,b.code AS batch,'الجودة' AS owner,NULL AS dueAt
+        FROM ccp_checks c JOIN batches b ON b.id=c.batch_id
+        WHERE b.line_id=? AND c.state IN ('pending','deviation')
+        UNION ALL SELECT 'missing:'||b.id,b.code,'الجودة',NULL
+        FROM batches b JOIN work_orders w ON w.id=b.work_order_id JOIN quality_specs q ON q.item_id=w.item_id
+        WHERE b.line_id=? AND b.line_id=? AND q.id=? AND b.status IN ('finished','reviewed')
+        AND NOT EXISTS (SELECT 1 FROM ccp_checks c WHERE c.batch_id=b.id)`,line.id,line.id,
+        config.shiftPilotLine,config.ccpSpecId),
       holds:many(db,`SELECT h.id,b.code AS batch,'الجودة' AS owner,NULL AS dueAt
         FROM batch_holds h JOIN batches b ON b.id=h.batch_id WHERE b.line_id=? AND h.status='held'`,line.id),
       failures:many(db,`SELECT q.id,b.code AS batch,'الجودة' AS owner,NULL AS dueAt
@@ -434,6 +448,7 @@ function routes() {
     const eligible = body.events.filter(event => !rejectedIds.has(event?.clientEventId));
     const result = eligible.length ? ingestEvents(db,{deviceId:body.deviceId,events:eligible,user,requestId}) :
       {accepted:0,duplicates:0,rejected:0,errors:[]};
+    if (config.ccpSpecId) await evaluatePendingCcp(db);
     return {...result,rejected:result.rejected + body.events.length - eligible.length,
       errors:[...result.errors,...policy.rejected]};
   });
@@ -566,9 +581,15 @@ export function createHandler(db) {
 }
 
 export async function startServer({port = config.port, host = config.host, quiet = false} = {}) {
+  if (config.ccpSpecId && !config.shiftPilotLine) throw new Error("BP_SHIFT_PILOT_LINE_ID مطلوب لتفعيل CCP.");
   const db = openDb();
   if (config.seedDemo) seed(db, {});
   const server = createServer(createHandler(db));
+  if (config.ccpSpecId && config.brain.clientKey) {
+    const timer = setInterval(() => void evaluatePendingCcp(db).catch(console.error),60_000);
+    timer.unref();
+    server.once("close",() => clearInterval(timer));
+  }
   server.requestTimeout = 30_000;
   await new Promise((resolvePromise, reject) => {
     server.once("error", reject);
