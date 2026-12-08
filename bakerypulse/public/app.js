@@ -449,7 +449,7 @@ function readinessBody(check) {
     <div class="hintbox"><strong>المواد المطلوبة:</strong>
       <table style="margin-top:6px"><thead><tr><th>المادة</th><th>مطلوب</th><th>متاح</th><th>الفئة</th></tr></thead>
       <tbody>${check.materials.map(material => `<tr><td>${esc(material.name)}</td>
-        <td class="numeric">${decimal(material.required)} ${esc(material.uom)}</td>
+        <td class="numeric">${decimal(material.required)} ${esc(uomLabel(material.uom))}</td>
         <td class="numeric">${decimal(material.available)}</td><td>${esc(material.category ?? "")}</td></tr>`).join("")}</tbody></table></div>
     ${field("سبب تجاوز الجاهزية (عند الحاجة)", "overrideReason", {type: "textarea", required: false,
       help: "يُسجل في سجل التدقيق ويحتاج 12 محرفًا على الأقل."})}`;
@@ -730,7 +730,7 @@ function batchOverview(batch) {
       </div>
       <div class="card"><div class="card-title"><h2>سجل الأحداث</h2><span class="tiny muted">آخر ١٢ حركة</span></div>
         <div class="timeline">${[
-          ...batch.materials.map(row => ({at: row.occurred_at, title: `مادة ${row.kind === "issue" ? "مصروفة" : row.kind === "consume" ? "مستهلكة" : "مرتجعة"}: ${row.item_name}`, note: `${decimal(row.qty)} ${row.uom} · ${row.lot_code ?? "بلا تشغيلة"}`})),
+          ...batch.materials.map(row => ({at: row.occurred_at, title: `مادة ${row.kind === "issue" ? "مصروفة" : row.kind === "consume" ? "مستهلكة" : "مرتجعة"}: ${row.item_name}`, note: `${decimal(row.qty)} ${uomLabel(row.uom)} · ${row.lot_code ?? "بلا تشغيلة"}`})),
           ...batch.outputs.map(row => ({at: row.occurred_at, title: `إنتاج: ${row.kind === "good" ? "مطابق" : row.kind === "waste" ? "هدر" : row.kind === "rework" ? "إعادة تشغيل" : row.kind === "breakage" ? "كسر" : "محجوز"}`, note: `${decimal(row.qty)} وحدة${row.reason_code ? " · " + row.reason_code : ""}`})),
           ...batch.downtime.map(row => ({at: row.started_at, title: `توقف: ${row.machine_name ?? ""}`, note: `${row.reason_code} · ${integer(row.minutes)} دقيقة`})),
           ...batch.checks.map(row => ({at: row.checked_at, title: `فحص ${row.parameter}`, note: `${decimal(row.value)} ${row.unit} · ${row.result === "pass" ? "ناجح" : "فاشل"}`})),
@@ -779,7 +779,7 @@ function batchMaterials(batch) {
         <td class="small">${at(row.occurred_at)}</td><td>${esc(row.item_name)}</td>
         <td>${badge(row.kind === "issue" ? "brand" : row.kind === "consume" ? "warn" : "ok",
           row.kind === "issue" ? "صرف" : row.kind === "consume" ? "استهلاك" : "إرجاع")}</td>
-        <td class="numeric">${decimal(row.qty)} ${esc(row.uom)}</td>
+        <td class="numeric">${decimal(row.qty)} ${esc(uomLabel(row.uom))}</td>
         <td class="mono">${esc(row.lot_code ?? "—")}${row.expiry ? `<div class="tiny muted">صلاحية ${row.expiry}</div>` : ""}</td>
         <td class="numeric">${integer(row.unit_cost)}</td>
         <td class="mono tiny">${esc(row.scanned_code ?? "يدوي")}</td>
@@ -961,7 +961,7 @@ async function materialModal(batch) {
       ${field("نوع الحركة", "kind", {options: [["issue", "صرف إلى الدفعة"], ["consume", "استهلاك فعلي"], ["return", "إرجاع للمخزن"]], value: "consume"})}
       ${field("المادة", "itemId", {options: items.map(item => [item.id, `${item.code} · ${item.name}`]), value: selected.id})}
       ${field("الكمية", "qty", {type: "number", required: true, min: 0.001, step: "0.001"})}
-      ${field("الوحدة", "uom", {value: selected.uom, options: [selected.uom].concat(selected.uom === "piece" ? [] : ["g"])})}
+      ${field("الوحدة", "uom", {value: selected.uom, options: [[selected.uom, uomLabel(selected.uom)]].concat(selected.uom === "piece" ? [] : [["g", uomLabel("g")]])})}
       ${field("تشغيلة المادة (Lot)", "lotId", {options: [["", "اختر التشغيلة"], ...lots.map(lot => [lot.id, `${lot.lot_code} · متاح ${decimal(lot.qty_on_hand)} · صلاحية ${lot.expiry ?? "—"}`])], required: true})}
       ${field("رمز المسح QR/باركود", "scannedCode", {required: false})}
       ${field("وقت الحدث", "occurredAt", {type: "datetime-local", required: false})}

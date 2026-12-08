@@ -401,6 +401,13 @@ export function seed(db, {force = false} = {}) {
     source: "meter", allocation_basis: null, period_start: t, period_end: t,
     recorded_at: isoAt(t, 960), recorded_by: operatorUser});
 
+  // دفعتان مجهزتان على نفس أمر التصنيع/الخط/الوردية/نسخة الوصفة،
+  // لعرض بطاقة التقسيم والدمج (زرّا التقسيم والدمج وقائمة الدمج) دون إنشاء دفعات يدويًا.
+  const b5 = batch({code: `B-CRO-${today().replace(/-/g, "")}-002`, orderId: woCro1, line: "CRO-L3",
+    versionId: versionOf("R-CRO-01", 1).id, day: t, shift: "A", planned: 500, status: "prepared", startMin: null, endMin: null});
+  const b6 = batch({code: `B-CRO-${today().replace(/-/g, "")}-003`, orderId: woCro1, line: "CRO-L3",
+    versionId: versionOf("R-CRO-01", 1).id, day: t, shift: "A", planned: 700, status: "prepared", startMin: null, endMin: null});
+
   const qualityUser = one(db, "SELECT id FROM users WHERE username='quality.lead'").id;
   const ccpCheck = (batchId, plan, value, at, reference) => insert(db, "ccp_checks", {
     id: randomUUID(), plan_id: ccpPlanIds[plan], batch_id: batchId, value, unit: ccpPlanUnits[plan],
@@ -559,7 +566,7 @@ export function seed(db, {force = false} = {}) {
   setMeta(db, "seed_day", t);
   setMeta(db, "demo_password", DEMO_PASSWORD);
   audit(db, {action: "seed.demo", entity: "site", entityId: siteId,
-    detail: {batches: 4, lines: 3, products: 3, demoPassword: DEMO_PASSWORD}});
+    detail: {batches: 6, lines: 3, products: 3, demoPassword: DEMO_PASSWORD}});
   return {
     seeded: true, site: siteId, lines: lineIds,
     batches: {healthy: b1.id, held: b2.id, waste: b3.id, running: b4.id},

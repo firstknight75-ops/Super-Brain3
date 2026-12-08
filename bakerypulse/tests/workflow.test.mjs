@@ -211,7 +211,7 @@ test("10 · استمرارية التسجيل: أحداث الجهاز دون ت
   ctx.db.exec(`VACUUM INTO '${backup.replaceAll("'", "''")}'`);
   const {openDb, one, count} = await import("../src/db.mjs");
   const restored = openDb(backup);
-  assert.equal(Number(one(restored, "SELECT COUNT(*) AS n FROM batches").n), 6);
+  assert.equal(Number(one(restored, "SELECT COUNT(*) AS n FROM batches").n), 8);
   assert.equal(Number(count(restored, "SELECT COUNT(*) AS n FROM device_events WHERE status='accepted'")), 1);
   restored.close();
 
