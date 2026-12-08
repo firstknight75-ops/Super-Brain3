@@ -1,10 +1,10 @@
-import {ccpGate} from "./ccp.mjs";
 import {randomUUID} from "node:crypto";
 import {insert, many, one, json, parse, count, update, tx} from "../db.mjs";
 import {nowIso, today, dayOf, minutesBetween, shiftAt} from "../lib/time.mjs";
 import {HttpError, bad, conflict, notFound, forbidden, auditReason, number, text, oneOf} from "../lib/errors.mjs";
 import {assertLineScope, audit, can} from "../lib/auth.mjs";
 import {computeBatchCost, latestCost, standardComponents} from "../lib/costing.mjs";
+import {ccpGate} from "./ccp.mjs";
 
 const MATERIAL_KINDS = ["issue", "consume", "return"];
 const OUTPUT_KINDS = ["good", "reserved", "rework", "waste", "breakage"];
@@ -188,7 +188,7 @@ export function listBatches(db, {lineId, status, from, to, user} = {}) {
       params.push(...scope);
     }
   }
-  return many(db, `SELECT b.*, l.code AS line_code, l.name AS line_name, i.name AS item_name,
+  return many(db, `SELECT b.*, l.code AS line_code, l.name AS line_name, i.code AS item_code, i.name AS item_name,
       wo.code AS work_order_code, wo.due_date,
       (SELECT COALESCE(SUM(qty),0) FROM batch_outputs o WHERE o.batch_id=b.id AND o.kind='good') AS good_qty,
       (SELECT COALESCE(SUM(qty),0) FROM batch_outputs o WHERE o.batch_id=b.id AND o.kind='reserved') AS reserved_qty,
@@ -236,7 +236,7 @@ export function transitionBatch(db, {id, action, expectedVersion, note, evidence
     }
   }
   if (action === "close") {
-    ccpGate(db,batch.id);
+    ccpGate(db, batch.id);
     assertCloseable(db, batch, note);
   }
 
@@ -460,8 +460,8 @@ export function recordReprocess(db, {fromBatchId, toBatchId, qty, user, requestI
   if (!target) throw notFound("الدفعة المستقبلة غير موجودة.");
   if (target.id === source.id) throw bad("لا يمكن إعادة معالجة الدفعة إلى نفسها.");
   assertLineScope(db, user, source.line_id, {siteId: source.line_site});
-  assertLineScope(db, user, target.line_id, {siteId:target.site_id});
-  ccpGate(db,source.id);
+    assertLineScope(db, user, target.line_id, {siteId: target.site_id});
+  ccpGate(db, source.id);
   const amount = number(qty, "الكمية المعاد تشغيلها", {min: 0.0001});
   const totals = outputTotals(db, source.id);
   const used = Number(one(db, "SELECT COALESCE(SUM(qty),0) AS qty FROM reprocessing_links WHERE from_batch_id=?", source.id)?.qty ?? 0);

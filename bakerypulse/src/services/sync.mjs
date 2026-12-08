@@ -92,6 +92,8 @@ export function deviceStatus(db, user) {
     counts: Object.fromEntries(rows.map(row => [row.status, row.n])),
     recent: many(db, "SELECT * FROM device_events ORDER BY received_at DESC LIMIT 30")
       .map(row => ({...row, payload: JSON.parse(row.payload)})),
+    rejected: many(db, "SELECT * FROM device_events WHERE status='rejected' ORDER BY received_at DESC LIMIT 100")
+      .map(row => ({...row, payload: JSON.parse(row.payload)})),
     pendingSuperBrain: many(db, "SELECT * FROM sb_outbox WHERE status<>'sent' ORDER BY created_at DESC LIMIT 20")
       .map(row => ({...row, payload: JSON.parse(row.payload)})),
   };

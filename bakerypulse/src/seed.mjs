@@ -92,6 +92,14 @@ function wipe(db) {
 }
 
 export function seed(db, {force = false} = {}) {
+  // Ensure demo sites always have realistic day and night shifts, even in an
+  // already-seeded database that predates this change.
+  for (const site of many(db, "SELECT id FROM sites")) {
+    if (!one(db, "SELECT 1 AS x FROM shifts WHERE site_id=? LIMIT 1", site.id)) {
+      insert(db, "shifts", {id: randomUUID(), site_id: site.id, code: "DAY", name: "الوردية النهارية", start_min: 360, end_min: 1080});
+      insert(db, "shifts", {id: randomUUID(), site_id: site.id, code: "NIGHT", name: "الوردية الليلية", start_min: 1080, end_min: 360});
+    }
+  }
   if (!force && getMeta(db, "seeded") === "1") return {seeded: false};
   if (force) wipe(db);
   const t = today();
@@ -181,7 +189,25 @@ export function seed(db, {force = false} = {}) {
   for (const [product, parameter, min, max, unit] of specs) {
     insert(db, "quality_specs", {id: randomUUID(), item_id: itemIds[product], stage_id: null, parameter,
       min_value: min, max_value: max, unit, version: 1, approved_at: `${addDays(t, -200)}T08:00:00.000Z`,
-      approved_by: "الجودة", sample_plan: "عينة كل 30 دقيقة (5 وحدات)"});
+      approved_by: "الجودة", sample_plan: "عينة كل ٣٠ دقيقة (٥ وحدات)"});
+  }
+
+  // خطط CCP اصطناعية معلنة لبيانات العرض؛ الحدود والتواتر تُعتمد من خطة HACCP للمصنع قبل التشغيل.
+  const ccpPlans = [
+    ["CCP-BAKE-BISC", "BISC-CHOC", "حرارة الخبز", "°C", 160, 180, 170, 60, 30],
+    ["CCP-BAKE-WAF", "WAF-VAN", "حرارة صفائح الويفر", "°C", 150, 175, 165, 60, 30],
+    ["CCP-METAL-CRO", "CRO-BUT", "كشف المعادن", "mm", 0, 0.8, 0, 120, 45],
+  ];
+  const ccpPlanIds = {};
+  const ccpPlanUnits = {};
+  for (const [code, product, parameter, unit, min, max, target, frequency, escalation] of ccpPlans) {
+    ccpPlanIds[code] = randomUUID();
+    ccpPlanUnits[code] = unit;
+    insert(db, "ccp_plans", {id: ccpPlanIds[code], code, item_id: itemIds[product], stage_id: null,
+      hazard: "خطر أحيائي/فيزيائي", parameter, unit, min_value: min, max_value: max, target_value: target,
+      frequency_minutes: frequency, escalation_minutes: escalation, hold_scope: "batch", plan_version: 1,
+      approved_by: "لجنة HACCP (بيانات عرض)", approved_at: `${addDays(t, -200)}T08:00:00.000Z`,
+      effective_from: `${addDays(t, -200)}`, active: 1});
   }
 
   const lots = {};
@@ -375,6 +401,33 @@ export function seed(db, {force = false} = {}) {
     source: "meter", allocation_basis: null, period_start: t, period_end: t,
     recorded_at: isoAt(t, 960), recorded_by: operatorUser});
 
+  // دفعتان مجهزتان على نفس أمر التصنيع/الخط/الوردية/نسخة الوصفة،
+  // لعرض بطاقة التقسيم والدمج (زرّا التقسيم والدمج وقائمة الدمج) دون إنشاء دفعات يدويًا.
+  const b5 = batch({code: `B-CRO-${today().replace(/-/g, "")}-002`, orderId: woCro1, line: "CRO-L3",
+    versionId: versionOf("R-CRO-01", 1).id, day: t, shift: "A", planned: 500, status: "prepared", startMin: null, endMin: null});
+  const b6 = batch({code: `B-CRO-${today().replace(/-/g, "")}-003`, orderId: woCro1, line: "CRO-L3",
+    versionId: versionOf("R-CRO-01", 1).id, day: t, shift: "A", planned: 700, status: "prepared", startMin: null, endMin: null});
+
+  const qualityUser = one(db, "SELECT id FROM users WHERE username='quality.lead'").id;
+  const ccpCheck = (batchId, plan, value, at, reference) => insert(db, "ccp_checks", {
+    id: randomUUID(), plan_id: ccpPlanIds[plan], batch_id: batchId, value, unit: ccpPlanUnits[plan],
+    measured_at: at, recorded_at: at, recorded_by: qualityUser, device_ref: "DEMO-DEVICE",
+    evidence_ref: reference, verdict: "pass"});
+  ccpCheck(b1.id, "CCP-BAKE-BISC", 172, isoAt(yesterday, 540), "CCP-BISC-01");
+  ccpCheck(b2.id, "CCP-BAKE-WAF", 165, isoAt(t, 470), "CCP-WAF-01");
+  ccpCheck(b3.id, "CCP-METAL-CRO", 0.2, isoAt(t, 520), "CCP-CRO-01");
+  ccpCheck(b4.id, "CCP-BAKE-BISC", 172, nowIso(), "CCP-BISC-02");
+
+  const biscSpec = one(db, "SELECT * FROM quality_specs WHERE item_id=? AND parameter='الوزن'", itemIds["BISC-CHOC"]);
+  const spcValues = [40.1, 39.9, 40.3, 40.0, 39.7, 40.2, 39.8, 40.4, 40.1, 39.6, 40.5, 43.8];
+  spcValues.forEach((value, index) => insert(db, "spc_samples", {id: randomUUID(), spec_id: biscSpec.id,
+    batch_id: index < 4 ? b1.id : b4.id, item_id: itemIds["BISC-CHOC"], parameter: biscSpec.parameter,
+    value, unit: biscSpec.unit, measured_at: isoAt(t, 500 + index * 20),
+    measured_by: one(db, "SELECT id FROM users WHERE username='quality.lead'").id}));
+  insert(db, "golden_batches", {id: randomUUID(), item_id: itemIds["BISC-CHOC"], batch_id: b1.id,
+    yield_pct: 96, waste_pct: 2, reason: "أعلى عائد مطابق مع هدر أدنى في نفس نسخة الوصفة (بيانات عرض معلنة)",
+    approved_by: one(db, "SELECT id FROM users WHERE username='quality.lead'").id, approved_at: nowIso(), active: 1});
+
   const cost1 = computeBatchCost(db, b1.id, {computedBy: "seed"});
   const cost2 = computeBatchCost(db, b2.id, {computedBy: "seed"});
   const cost3 = computeBatchCost(db, b3.id, {computedBy: "seed"});
@@ -428,6 +481,24 @@ export function seed(db, {force = false} = {}) {
       date: addDays(t, dayOffset), quantity, revenue, channel: one(db, "SELECT channel FROM customers WHERE id=?", customerIds[customer]).channel,
       is_return: isReturn});
   }
+
+  // Declared demo orders for the three-way (order -> shipment -> invoice) view.
+  const orderPlan = [
+    ["SO-2026-001", "CUS-GRP", "BISC-CHOC", 4800, 270.8333, -1, "PO-GRP-501", "SHP-5001", 4800, "INV-5001"],
+    ["SO-2026-002", "CUS-MKT", "WAF-VAN", 2880, 583.3333, -1, "PO-MKT-502", "SHP-5002", 2880, "INV-5002"],
+    ["SO-2026-003", "CUS-CAFE", "CRO-BUT", 1440, 416.6667, -2, "PO-CAFE-503", "SHP-5003", 1000, "INV-5003"],
+  ];
+  for (const [code, customer, product, qty, price, dayOffset, poRef, shipmentDocument, shipped, invoice] of orderPlan) {
+    const orderId = randomUUID();
+    insert(db, "sales_orders", {id: orderId, code, customer_id: customerIds[customer], item_id: itemIds[product],
+      qty_ordered: qty, unit_price: price, due_date: addDays(t, dayOffset), status: shipped >= qty ? "shipped" : "partial",
+      po_ref: poRef, created_at: isoAt(addDays(t, dayOffset - 2), 480), created_by: operatorUser});
+    insert(db, "sales_order_shipments", {id: randomUUID(), order_id: orderId, document: shipmentDocument,
+      qty: shipped, shipped_at: isoAt(addDays(t, dayOffset), 600), invoice_document: invoice, recorded_by: operatorUser});
+  }
+  insert(db, "byproduct_policies", {id: randomUUID(), item_id: itemIds["CRO-BUT"], credit_per_unit: 10,
+    unit: "وحدة", note: "سياسة تجريبية معلنة لائتمان الكرواسون المكسور القابل لإعادة الاستخدام",
+    approved_by: operatorUser, approved_at: nowIso(), effective_from: addDays(t, -30)});
 
   for (const item of MATERIALS) {
     const qty = Number(one(db, "SELECT COALESCE(SUM(qty_on_hand),0) AS qty FROM lots WHERE item_id=?", itemIds[item[0]])?.qty ?? 0);
@@ -495,7 +566,7 @@ export function seed(db, {force = false} = {}) {
   setMeta(db, "seed_day", t);
   setMeta(db, "demo_password", DEMO_PASSWORD);
   audit(db, {action: "seed.demo", entity: "site", entityId: siteId,
-    detail: {batches: 4, lines: 3, products: 3, demoPassword: DEMO_PASSWORD}});
+    detail: {batches: 6, lines: 3, products: 3, demoPassword: DEMO_PASSWORD}});
   return {
     seeded: true, site: siteId, lines: lineIds,
     batches: {healthy: b1.id, held: b2.id, waste: b3.id, running: b4.id},

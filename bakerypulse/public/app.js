@@ -1,17 +1,23 @@
 import {api, store, go, can, submitEvent, flushOfflineQueue, offlineCount, offlineEvents} from "./store.js";
 import {esc, money, integer, decimal, pct, at, shortDay, badge, toast, openModal, closeModal,
-  field, empty, pageHeader, progress, detailRow, signed} from "./ui.js";
+  field, empty, pageHeader, progress, detailRow, signed, uomLabel} from "./ui.js";
 import {renderQuality, renderInventory, renderMaintenance, renderCosting, renderCases, renderCase, renderStrategy,
   renderAccess, renderImport} from "./pages.js";
+import {renderSchedule, renderProfitability, renderSpc, renderGolden, renderForecast} from "./insights.js";
 
 const NAV = [
   {route: "pulse", label: "نبض المعمل", ico: "◉", permission: "batch.read"},
   {route: "plan", label: "الخطة والأوامر", ico: "▤", permission: "plan.read"},
+  {route: "schedule", label: "الجدولة", ico: "▥", permission: "plan.read"},
   {route: "batches", label: "تشغيل الدفعات", ico: "◈", permission: "batch.read"},
   {route: "quality", label: "الجودة والحجز", ico: "✓", permission: "batch.read"},
+  {route: "spc", label: "ضبط العمليات SPC", ico: "∿", permission: "quality.check"},
+  {route: "golden", label: "الدفعة الذهبية", ico: "★", permission: "batch.read"},
   {route: "inventory", label: "المخازن والتتبع", ico: "▦", permission: "inventory.read"},
   {route: "maintenance", label: "الصيانة والطاقة", ico: "⚙", permission: "maintenance.read"},
+  {route: "forecast", label: "تنبؤ الصيانة", ico: "⚠", permission: "maintenance.read"},
   {route: "costing", label: "التكلفة والمطابقة", ico: "₪", permission: "cost.read"},
+  {route: "profitability", label: "ربحية الطلبات", ico: "↗", permission: "cost.read"},
   {route: "cases", label: "قضايا القرار", ico: "◬", permission: "decision.read"},
   {route: "strategy", label: "الاستراتيجية", ico: "◭", permission: "strategy.read"},
   {route: "import", label: "استيراد ERP", ico: "⇩", permission: "import.data"},
@@ -107,6 +113,33 @@ document.getElementById("sync-pill")?.addEventListener("click", () => {
     }});
 });
 
+document.getElementById("scan-form")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const input = document.getElementById("scan-code");
+  const code = input.value.trim();
+  if (!code) return;
+  try {
+    const result = await api(`/api/scan?code=${encodeURIComponent(code)}`);
+    input.value = "";
+    if (result.type === "batch") {
+      toast(`دفعة ${result.batch.code}`, "ok");
+      go(`batches/${result.batch.id}`);
+    } else if (result.type === "carton") {
+      toast(`كرتونة ${result.carton.code} · ${result.batch.code}${result.carton.shipment_document ? ` · شحنة ${result.carton.shipment_document}` : ""}`, "ok");
+      go(`batches/${result.batch.id}`);
+    } else if (result.type === "work_order") {
+      toast(`أمر تصنيع ${result.workOrder.code}`, "ok");
+      go("plan");
+    } else {
+      toast(`تشغيلة ${result.lot.lot_code} · ${integer(result.batches.length)} دفعة مرتبطة`, "ok");
+      go("inventory");
+    }
+  } catch (error) {
+    toast(error.message, "danger");
+    input.select();
+  }
+});
+
 async function refreshSync() {
   const pill = document.getElementById("sync-pill");
   if (!pill || !can("sync.read")) return;
@@ -139,6 +172,11 @@ async function route() {
   try {
     if (section === "pulse") await renderPulse(target);
     else if (section === "plan") await renderPlan(target);
+    else if (section === "schedule") await renderSchedule(target, {refresh: route});
+    else if (section === "profitability") await renderProfitability(target, {refresh: route});
+    else if (section === "spc") await renderSpc(target, {refresh: route});
+    else if (section === "golden") await renderGolden(target, {refresh: route});
+    else if (section === "forecast") await renderForecast(target);
     else if (section === "batches" && id) await renderBatch(target, id);
     else if (section === "batches") await renderBatches(target);
     else if (section === "quality") await renderQuality(target, {refresh: route});
@@ -411,7 +449,7 @@ function readinessBody(check) {
     <div class="hintbox"><strong>المواد المطلوبة:</strong>
       <table style="margin-top:6px"><thead><tr><th>المادة</th><th>مطلوب</th><th>متاح</th><th>الفئة</th></tr></thead>
       <tbody>${check.materials.map(material => `<tr><td>${esc(material.name)}</td>
-        <td class="numeric">${decimal(material.required)} ${esc(material.uom)}</td>
+        <td class="numeric">${decimal(material.required)} ${esc(uomLabel(material.uom))}</td>
         <td class="numeric">${decimal(material.available)}</td><td>${esc(material.category ?? "")}</td></tr>`).join("")}</tbody></table></div>
     ${field("سبب تجاوز الجاهزية (عند الحاجة)", "overrideReason", {type: "textarea", required: false,
       help: "يُسجل في سجل التدقيق ويحتاج 12 محرفًا على الأقل."})}`;
@@ -473,6 +511,8 @@ async function renderBatches(target) {
 
 async function renderBatch(target, id) {
   const batch = await api(`/api/batches/${id}`);
+  // Lineage is additive: without it the page still renders the batch.
+  const lineage = await api(`/api/batches/${id}/lineage`).catch(() => null);
   const tab = store.batchTab ?? "overview";
   crumbs(["BakeryPulse", "تشغيل الدفعات", batch.code]);
   const t = batch.totals;
@@ -508,6 +548,7 @@ async function renderBatch(target, id) {
       <div class="kpi ${(cost?.variance_total ?? 0) > 0 ? "danger" : "ok"}"><div class="label">فرق التكلفة</div>
         <div class="value">${cost ? signed(cost.variance_total) : "—"}</div><div class="hint">المعيار ${cost ? money(cost.standard_total) : "—"}</div></div>
     </div>
+    ${splitMergeCard(batch, lineage)}
     <div class="tabs" id="batch-tabs">
       ${[["overview", "التنفيذ"], ["materials", "المواد"], ["outputs", "الإنتاج والهدر"], ["downtime", "التوقفات"],
         ["quality", "الجودة والحجز"], ["cost", "التكلفة"], ["decision", "القرار والتتبع"]]
@@ -520,15 +561,146 @@ async function renderBatch(target, id) {
   }));
   document.querySelectorAll("[data-transition]").forEach(button => button.addEventListener("click", () =>
     transition(batch, button.dataset.transition)));
+  document.getElementById("split-batch")?.addEventListener("click", () => splitBatchModal(batch));
+  document.getElementById("merge-batch")?.addEventListener("click", () => mergeBatchModal(batch));
 
   const panel = document.getElementById("batch-panel");
   if (tab === "overview") { panel.innerHTML = batchOverview(batch); ensureBindings(batch, id); }
   if (tab === "materials") { panel.innerHTML = batchMaterials(batch); bindMaterials(batch, id); }
   if (tab === "outputs") { panel.innerHTML = batchOutputs(batch); bindOutputs(batch, id); }
   if (tab === "downtime") { panel.innerHTML = batchDowntime(batch); bindDowntime(batch, id); }
-  if (tab === "quality") { panel.innerHTML = batchQuality(batch); bindQuality(batch, id); }
+  if (tab === "quality") {
+    // CCP is additive: if the monitor is unavailable the quality tab still works.
+    const ccp = await api(`/api/batches/${id}/ccp`).catch(() => null);
+    panel.innerHTML = batchQuality(batch, ccp); bindQuality(batch, id);
+  }
   if (tab === "cost") { panel.innerHTML = batchCost(batch); bindCost(batch, id); }
   if (tab === "decision") { panel.innerHTML = batchDecision(batch); bindDecision(batch, id); }
+}
+
+/** Split/merge entry point and lineage of a batch, shown on every batch page. */
+function splitMergeCard(batch, lineage) {
+  const editable = batch.status === "prepared" && can("batch.create");
+  const nodes = lineage?.nodes ?? [];
+  const hasLineage = nodes.length > 1;
+  const groups = [...(lineage?.splitGroups ?? []).map(group =>
+    `<div class="split-list"><span>تقسيم ${esc(group.parentCode ?? "—")}</span>
+      <strong>${integer(group.original)} → ${integer(group.retained)} + ${integer(group.children.length)} أجزاء</strong></div>`),
+  ...(lineage?.mergeGroups ?? []).map(group =>
+    `<div class="split-list"><span>دمج في ${esc(group.targetCode ?? "—")}</span>
+      <strong>${integer(group.before)} + ${integer(group.sources.length)} دفعة = ${integer(group.total)}</strong></div>`)].join("");
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="card-title"><h2>تقسيم ودمج الدفعات</h2>
+      <div class="actions">
+        ${hasLineage ? badge(lineage.balanced ? "ok" : "danger",
+          lineage.balanced ? "الكميات متوازنة" : "اختلال في الكميات") : ""}
+        ${editable ? `<button class="btn" id="split-batch">تقسيم الدفعة</button>
+          <button class="btn" id="merge-batch">دمج دفعات</button>` : ""}
+      </div></div>
+    ${editable
+      ? `<div class="hintbox" style="margin-bottom:10px">التقسيم والدمج متاحان قبل بدء التشغيل فقط؛ تسجيل أي مادة أو إنتاج أو فحص يُقفلهما للحفاظ على دقة التتبع.</div>`
+      : hasLineage ? "" : `<p class="muted small">لا يوجد تقسيم أو دمج لهذه الدفعة، ولا يمكن تعديلها في حالتها الحالية.</p>`}
+    ${hasLineage ? `<div class="table-wrap"><table>
+      <thead><tr><th>الدفعة</th><th>الحالة</th><th>المخطط</th><th>الكمية النافذة</th></tr></thead>
+      <tbody>${nodes.map(node => `<tr>
+        <td>${node.id === batch.id ? `<strong class="mono">${esc(node.code)}</strong> <span class="tiny muted">هذه الدفعة</span>`
+          : `<a class="mono" href="#/batches/${esc(node.id)}">${esc(node.code)}</a>`}</td>
+        <td>${badge(node.status)}</td><td class="numeric">${decimal(node.plannedQty)}</td>
+        <td class="numeric">${decimal(node.effectiveQty)}${node.status === "merged"
+          ? `<div class="tiny muted">محوّلة إلى الدفعة الهدف</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
+      ${groups}` : ""}
+  </div>`;
+}
+
+function splitBatchModal(batch) {
+  const planned = Number(batch.planned_qty);
+  let parts = 2;
+  const partRow = (index, value = "") => `<label class="field">${index === 1
+      ? "الجزء الأول (يبقى في هذه الدفعة)" : `الجزء ${integer(index)}`}
+      <input name="qty${index}" type="number" min="0.001" step="any" required data-part="${index}" value="${value}" /></label>`;
+  const form = openModal({title: `تقسيم الدفعة — ${batch.code}`, submitLabel: "تنفيذ التقسيم", wide: true,
+    hint: `الكمية المخططة ${integer(planned)} ${uomLabel(batch.item_uom)} · مجموع الأجزاء يجب أن يساويها تمامًا، والجزء الأول يبقى في الدفعة الأصلية.`,
+    body: `        <div class="hintbox" style="margin-bottom:10px">الأجزاء الأخرى تُنشأ كدفعات جديدة برموز
+        <span class="mono" style="white-space:nowrap">${esc(batch.code)}-S1</span>،
+        <span class="mono" style="white-space:nowrap">${esc(batch.code)}-S2</span> … وتبقى مرتبطة بالأصل في سجل التتبع.</div>
+      <div class="form-grid" id="split-parts">${partRow(1, planned)}${partRow(2)}</div>
+      <div class="row" style="margin-top:10px;align-items:center">
+        <button type="button" class="btn sm" id="split-add">إضافة جزء</button>
+        <span class="tiny muted" id="split-sum"></span></div>
+      ${field("سبب التقسيم", "reason", {type: "textarea", required: false,
+        placeholder: "توزيع على ورديتين، فصل دفعة تجريبية…"})}`,
+    onSubmit: async values => {
+      const quantities = Object.entries(values)
+        .filter(([key, value]) => /^qty\d+$/.test(key) && String(value).trim() !== "")
+        .map(([, value]) => Number(value));
+      if (quantities.length < 2) throw new Error("أدخل جزأين على الأقل.");
+      if (quantities.some(value => !(value > 0))) throw new Error("كل جزء يحتاج كمية أكبر من صفر.");
+      const total = quantities.reduce((sum, value) => sum + value, 0);
+      if (Math.abs(total - planned) > 0.01) {
+        throw new Error(`مجموع الأجزاء ${decimal(total)} لا يساوي الكمية المخططة ${decimal(planned)}.`);
+      }
+      const result = await api(`/api/batches/${batch.id}/split`, {method: "POST",
+        body: {quantities, reason: values.reason || undefined}});
+      toast(`قُسمت الدفعة إلى ${integer(quantities.length)} أجزاء`, "ok");
+      await reloadBatch(result.parent?.id ?? batch.id);
+    }});
+  const total = () => [...form.querySelectorAll("[data-part]")]
+    .reduce((sum, input) => sum + (Number(input.value) || 0), 0);
+  const showTotal = () => {
+    const node = document.getElementById("split-sum");
+    if (!node) return;
+    const value = total();
+    const diff = Math.round((value - planned) * 1000) / 1000;
+    node.textContent = `المجموع ${decimal(value)} من ${decimal(planned)}${diff === 0 ? " — مطابق" : ` — الفرق ${decimal(diff)}`}`;
+  };
+  form.addEventListener("input", showTotal);
+  document.getElementById("split-add")?.addEventListener("click", () => {
+    parts += 1;
+    document.getElementById("split-parts")?.insertAdjacentHTML("beforeend", partRow(parts));
+    showTotal();
+  });
+  showTotal();
+}
+
+async function mergeBatchModal(batch) {
+  const batches = await api("/api/batches");
+  // Keep the server as the final authority: only show prepared batches that
+  // match every merge key the server checks (work order, line, shift, recipe
+  // version). The list endpoint exposes those keys as ids (and sometimes as
+  // codes), so compare ids first and fall back to codes when an id is absent.
+  const sameMergeKey = (row, key, fallback) =>
+    (row?.[key] ?? row?.[fallback]) === (batch?.[key] ?? batch?.[fallback]);
+  const candidates = batches.filter(row => row.id !== batch.id && row.status === "prepared"
+    && sameMergeKey(row, "work_order_id", "work_order_code")
+    && sameMergeKey(row, "line_id", "line_code")
+    && sameMergeKey(row, "shift_id", "shift_code")
+    && sameMergeKey(row, "recipe_version_id", "recipe_version"));
+  if (!candidates.length) {
+    toast("لا توجد دفعات مجهزة أخرى على نفس أمر التصنيع لدمجها.", "warn");
+    return;
+  }
+  openModal({title: `دمج دفعات — ${batch.code}`, submitLabel: "تنفيذ الدمج", wide: true,
+    hint: "الدمج يجمع كميات الدفعات المجهزة على نفس الأمر والخط والوردية ونسخة الوصفة، وتُحفظ المصادر بحالة «مدموجة» في سجل التتبع.",
+    body: `<div class="hintbox" style="margin-bottom:10px">الدفعة الحالية ${esc(batch.code)} مشمولة في الدمج بمقدار ${integer(batch.planned_qty)} وحدة.</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th style="width:52px">تضمين</th><th>الدفعة</th><th>الصنف</th><th>المخطط</th></tr></thead>
+        <tbody>${candidates.map(row => `<tr>
+          <td style="width:52px"><input type="checkbox" name="batch_${esc(row.id)}" value="${esc(row.id)}" aria-label="تضمين ${esc(row.code)}" /></td>
+          <td class="mono">${esc(row.code)}</td><td>${esc(row.item_name)}</td>
+          <td class="numeric">${integer(row.planned_qty)}</td></tr>`).join("")}</tbody></table></div>
+      ${field("الدفعة الهدف (تبقى وتستقبل الكميات)", "targetId", {required: true,
+        options: [[batch.id, `${batch.code} — هذه الدفعة`], ...candidates.map(row => [row.id, row.code])], value: batch.id})}
+      ${field("سبب الدمج", "reason", {type: "textarea", required: true,
+        placeholder: "توحيد دفعات صغيرة قبل بدء التشغيل"})}`,
+    onSubmit: async values => {
+      const batchIds = [batch.id, ...Object.entries(values)
+        .filter(([key]) => key.startsWith("batch_")).map(([, value]) => value)];
+      if (batchIds.length < 2) throw new Error("اختر دفعة واحدة على الأقل بجانب الدفعة الحالية.");
+      const result = await api("/api/batches/merge", {method: "POST",
+        body: {batchIds, targetId: values.targetId, reason: values.reason}});
+      toast(`دُمجت ${integer(result.merged.length)} دفعة في ${result.target.code}`, "ok");
+      await reloadBatch(result.target.id);
+    }});
 }
 
 function batchOverview(batch) {
@@ -545,7 +717,7 @@ function batchOverview(batch) {
       <div class="card"><div class="card-title"><h2>بيانات الدفعة</h2></div>
         <dl class="kv">
           <dt>أمر التصنيع</dt><dd class="mono">${esc(batch.work_order_code)}</dd>
-          <dt>الكمية المخططة</dt><dd>${integer(batch.planned_qty)} ${esc(batch.item_uom)}</dd>
+          <dt>الكمية المخططة</dt><dd>${integer(batch.planned_qty)} ${esc(uomLabel(batch.item_uom))}</dd>
           <dt>الوصفة السارية</dt><dd>${esc(batch.recipe_code)} · إصدار ${batch.recipe_version} (${shortDay(batch.recipe_approved_at)})</dd>
           <dt>الخط والوردية</dt><dd>${esc(batch.line_name)} · ${esc(batch.shift_name)}</dd>
           <dt>البدء</dt><dd>${at(batch.started_at)}</dd>
@@ -558,7 +730,7 @@ function batchOverview(batch) {
       </div>
       <div class="card"><div class="card-title"><h2>سجل الأحداث</h2><span class="tiny muted">آخر ١٢ حركة</span></div>
         <div class="timeline">${[
-          ...batch.materials.map(row => ({at: row.occurred_at, title: `مادة ${row.kind === "issue" ? "مصروفة" : row.kind === "consume" ? "مستهلكة" : "مرتجعة"}: ${row.item_name}`, note: `${decimal(row.qty)} ${row.uom} · ${row.lot_code ?? "بلا تشغيلة"}`})),
+          ...batch.materials.map(row => ({at: row.occurred_at, title: `مادة ${row.kind === "issue" ? "مصروفة" : row.kind === "consume" ? "مستهلكة" : "مرتجعة"}: ${row.item_name}`, note: `${decimal(row.qty)} ${uomLabel(row.uom)} · ${row.lot_code ?? "بلا تشغيلة"}`})),
           ...batch.outputs.map(row => ({at: row.occurred_at, title: `إنتاج: ${row.kind === "good" ? "مطابق" : row.kind === "waste" ? "هدر" : row.kind === "rework" ? "إعادة تشغيل" : row.kind === "breakage" ? "كسر" : "محجوز"}`, note: `${decimal(row.qty)} وحدة${row.reason_code ? " · " + row.reason_code : ""}`})),
           ...batch.downtime.map(row => ({at: row.started_at, title: `توقف: ${row.machine_name ?? ""}`, note: `${row.reason_code} · ${integer(row.minutes)} دقيقة`})),
           ...batch.checks.map(row => ({at: row.checked_at, title: `فحص ${row.parameter}`, note: `${decimal(row.value)} ${row.unit} · ${row.result === "pass" ? "ناجح" : "فاشل"}`})),
@@ -607,7 +779,7 @@ function batchMaterials(batch) {
         <td class="small">${at(row.occurred_at)}</td><td>${esc(row.item_name)}</td>
         <td>${badge(row.kind === "issue" ? "brand" : row.kind === "consume" ? "warn" : "ok",
           row.kind === "issue" ? "صرف" : row.kind === "consume" ? "استهلاك" : "إرجاع")}</td>
-        <td class="numeric">${decimal(row.qty)} ${esc(row.uom)}</td>
+        <td class="numeric">${decimal(row.qty)} ${esc(uomLabel(row.uom))}</td>
         <td class="mono">${esc(row.lot_code ?? "—")}${row.expiry ? `<div class="tiny muted">صلاحية ${row.expiry}</div>` : ""}</td>
         <td class="numeric">${integer(row.unit_cost)}</td>
         <td class="mono tiny">${esc(row.scanned_code ?? "يدوي")}</td>
@@ -648,9 +820,10 @@ function batchDowntime(batch) {
   </div>`;
 }
 
-function batchQuality(batch) {
+function batchQuality(batch, ccp = null) {
   ensureBindings(batch, batch.id);
   return `<div class="grid side">
+    ${ccpCard(batch, ccp)}
     <div class="card"><div class="card-title"><h2>الفحوص</h2><button class="btn primary sm" id="add-check">فحص جديد</button></div>
       ${batch.checks.length ? `<div class="table-wrap"><table><thead><tr><th>الوقت</th><th>الفحص</th><th>القيمة</th><th>النتيجة</th><th>الدليل</th><th>الفاحص</th></tr></thead>
         <tbody>${batch.checks.map(row => `<tr><td class="small">${at(row.checked_at)}</td><td>${esc(row.parameter)}</td>
@@ -788,7 +961,7 @@ async function materialModal(batch) {
       ${field("نوع الحركة", "kind", {options: [["issue", "صرف إلى الدفعة"], ["consume", "استهلاك فعلي"], ["return", "إرجاع للمخزن"]], value: "consume"})}
       ${field("المادة", "itemId", {options: items.map(item => [item.id, `${item.code} · ${item.name}`]), value: selected.id})}
       ${field("الكمية", "qty", {type: "number", required: true, min: 0.001, step: "0.001"})}
-      ${field("الوحدة", "uom", {value: selected.uom, options: [selected.uom].concat(selected.uom === "piece" ? [] : ["g"])})}
+      ${field("الوحدة", "uom", {value: selected.uom, options: [[selected.uom, uomLabel(selected.uom)]].concat(selected.uom === "piece" ? [] : [["g", uomLabel("g")]])})}
       ${field("تشغيلة المادة (Lot)", "lotId", {options: [["", "اختر التشغيلة"], ...lots.map(lot => [lot.id, `${lot.lot_code} · متاح ${decimal(lot.qty_on_hand)} · صلاحية ${lot.expiry ?? "—"}`])], required: true})}
       ${field("رمز المسح QR/باركود", "scannedCode", {required: false})}
       ${field("وقت الحدث", "occurredAt", {type: "datetime-local", required: false})}
@@ -897,8 +1070,93 @@ function bindDowntime(batch, id) {
   document.getElementById("quick-downtime")?.addEventListener("click", () => downtimeModal(batch));
 }
 
+const CCP_STATE_LABELS = {ok:"منتظم", missing:"فحص غائب", overdue:"فحص متأخر", escalated:"تصعيد", failed:"تجاوز غير معالج"};
+const CCP_STATE_TONES = {ok:"ok", missing:"warn", overdue:"warn", escalated:"danger", failed:"danger"};
+
+function ccpCard(batch, ccp) {
+  if (!ccp) return `<div class="card" style="grid-column:1/-1"><div class="card-title"><h2>مراقبة CCP</h2></div>
+    ${empty("تعذّر تحميل حالة CCP لهذه الدفعة.", "أعد تحميل الصفحة؛ لا تتأثر بقية فحوص الجودة.")}</div>`;
+  if (!ccp.plans.length) return `<div class="card" style="grid-column:1/-1"><div class="card-title"><h2>مراقبة CCP</h2></div>
+    ${empty("لا خطة CCP مفعّلة لصنف هذه الدفعة.", "تُعتمد الخطط من خطة HACCP للمصنع.")}</div>`;
+  const rows = ccp.plans.map(plan => {
+    const last = plan.lastCheck;
+    const verify = last?.verdict === "fail" && !last.verifiedAt && can("quality.release")
+      ? `<button class="btn ok sm" data-ccp-verify="${esc(last.id)}">تحقق من المعالجة</button>` : "";
+    const entry = can("quality.check") ? `<button class="btn sm" data-ccp-check="${esc(plan.planId)}">فحص</button>` : "";
+    return `<tr>
+      <td><span class="mono small">${esc(plan.code)}</span><div class="tiny muted">${esc(plan.parameter)} · v${integer(plan.planVersion)}</div></td>
+      <td class="numeric small">${decimal(plan.limits.min)}–${decimal(plan.limits.max)} ${esc(plan.unit)}</td>
+      <td class="numeric small">${integer(plan.frequencyMinutes)} د</td>
+      <td class="small">${last ? `${decimal(last.value)} ${esc(plan.unit)} · ${badge(last.verdict)}<div class="tiny muted">${at(last.measuredAt)}</div>` : "—"}</td>
+      <td class="small">${at(plan.nextDueAt)}${plan.minutesLate ? `<div class="tiny muted">تأخر ${integer(plan.minutesLate)} د</div>` : ""}</td>
+      <td><span class="badge ${CCP_STATE_TONES[plan.state] ?? "neutral"}">${esc(CCP_STATE_LABELS[plan.state] ?? plan.state)}</span>
+        ${plan.failedUnverified ? `<div class="tiny muted">${integer(plan.failedUnverified)} تجاوز بانتظار التحقق</div>` : ""}</td>
+      <td>${entry} ${verify}</td>
+    </tr>`;
+  }).join("");
+  return `<div class="card" style="grid-column:1/-1">
+    <div class="card-title"><h2>مراقبة CCP</h2>
+      <div class="actions"><span class="tiny muted">الوحدة والتواتر من الخطة المعتمدة</span>
+      ${can("quality.check") ? `<button class="btn primary sm" id="add-ccp">تسجيل فحص CCP</button>` : ""}</div></div>
+    ${ccp.blocksRelease ? `<div class="warnbox" style="margin-bottom:10px">الإفراج موقوف حتى استكمال المراقبة والتحقق من أي تجاوز.</div>` : ""}
+    <div class="table-wrap"><table><thead><tr><th>الخطة</th><th>الحد</th><th>التواتر</th><th>آخر فحص</th><th>الاستحقاق</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+  </div>`;
+}
+
+function ccpCheckModal(batch, ccp, planId) {
+  const plans = ccp?.plans ?? [];
+  if (!plans.length) { toast("لا خطة CCP مفعّلة لصنف هذه الدفعة.", "warn"); return; }
+  const selected = plans.find(plan => plan.planId === planId) ?? plans[0];
+  openModal({title: `فحص CCP — ${batch.code}`, submitLabel: "تسجيل الفحص",
+    hint: "القيمة والوحدة من خطة CCP المعتمدة. تجاوز الحد يحجز الدفعة تلقائيًا.",
+    body: `${field("الخطة", "planId", {required: true, value: selected.planId,
+        options: plans.map(plan => [plan.planId, `${plan.code} · ${plan.parameter} (${decimal(plan.limits.min)}–${decimal(plan.limits.max)} ${plan.unit})`])})}
+      <div class="form-grid">
+        ${field("القيمة المقاسة", "value", {type: "number", required: true, step: "0.01", help: `الوحدة: ${selected.unit}`})}
+        ${field("وقت القياس (اتركه فارغًا للآن)", "measuredAt", {type: "datetime-local"})}
+        ${field("مرجع الدليل أو الصورة", "evidenceRef", {required: false, placeholder: "CCP-PHOTO-01"})}
+        ${field("مرجع الجهاز", "deviceRef", {required: false, placeholder: "OVEN-PROBE-1"})}
+      </div>`,
+    onSubmit: async values => {
+      const result = await api(`/api/batches/${batch.id}/ccp-checks`, {method: "POST", body: {
+        planId: values.planId, value: Number(values.value),
+        measuredAt: values.measuredAt ? new Date(values.measuredAt).toISOString() : undefined,
+        evidenceRef: values.evidenceRef || undefined, deviceRef: values.deviceRef || undefined,
+      }});
+      const unit = plans.find(plan => plan.planId === values.planId)?.unit ?? "";
+      toast(result.verdict === "pass" ? `فحص CCP ناجح · ${decimal(result.check.value)} ${unit}`
+        : `تجاوز حد CCP · ${decimal(result.check.value)} ${unit} · حجز تلقائي`, result.verdict === "pass" ? "ok" : "danger");
+      reloadBatch(batch.id);
+    }});
+}
+
+function ccpVerifyModal(batch, checkId) {
+  openModal({title: "التحقق من معالجة تجاوز CCP", submitLabel: "تحقق واعتماد",
+    hint: "يُحفظ إجراء المعالجة ومرجعه في سجل التدقيق قبل السماح بالإفراج.",
+    body: `${field("إجراء المعالجة", "correctiveAction", {type: "textarea", required: true,
+        help: "12 محرفًا على الأقل."})}
+      ${field("مرجع التحقق", "verificationRef", {required: true, placeholder: "CCP-CAPA-01"})}`,
+    onSubmit: async values => {
+      await api(`/api/ccp-checks/${checkId}/verify`, {method: "POST",
+        body: {correctiveAction: values.correctiveAction, verificationRef: values.verificationRef}});
+      toast("تم التحقق من معالجة تجاوز CCP", "ok");
+      reloadBatch(batch.id);
+    }});
+}
+
 function bindQuality(batch, id) {
   document.getElementById("add-check")?.addEventListener("click", () => checkModal(batch));
+  document.getElementById("add-ccp")?.addEventListener("click", async () => {
+    const ccp = await api(`/api/batches/${batch.id}/ccp`);
+    ccpCheckModal(batch, ccp);
+  });
+  document.querySelectorAll("[data-ccp-check]").forEach(button => button.addEventListener("click", async () => {
+    const ccp = await api(`/api/batches/${batch.id}/ccp`);
+    ccpCheckModal(batch, ccp, button.dataset.ccpCheck);
+  }));
+  document.querySelectorAll("[data-ccp-verify]").forEach(button =>
+    button.addEventListener("click", () => ccpVerifyModal(batch, button.dataset.ccpVerify)));
   document.getElementById("quick-check")?.addEventListener("click", () => checkModal(batch));
   document.getElementById("hold")?.addEventListener("click", () => {
     openModal({title: `حجز دفعة ${batch.code}`, submitLabel: "حجز الكمية", danger: true,

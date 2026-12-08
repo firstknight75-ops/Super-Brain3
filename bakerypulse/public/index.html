@@ -59,6 +59,11 @@
         <button class="icon-btn menu" id="menu-toggle" aria-label="القائمة">☰</button>
         <div class="crumb" id="crumb"><h1>نبض المعمل</h1></div>
         <div class="top-actions">
+          <form class="scan-form" id="scan-form" autocomplete="off" aria-label="فتح سجل بباركود">
+            <input id="scan-code" name="code" type="text" inputmode="text" enterkeyhint="go"
+              placeholder="امسح باركود دفعة أو كرتونة" aria-label="رمز المسح" autocomplete="off" />
+            <button class="btn sm" type="submit">فتح</button>
+          </form>
           <span class="pill" id="factory-clock"></span>
           <span class="pill subtle" id="role-badge"></span>
         </div>

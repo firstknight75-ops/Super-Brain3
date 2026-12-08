@@ -30,7 +30,7 @@ test("استيراد: معاينة لا تكتب، وخطأ صف يمنع الت
   assert.equal(preview.data.ready, false);
   assert.match(preview.data.errors[0].message, /صنف غير موجود/);
   const afterPreview = (await ctx.api("/api/batches", {cookie: gm.cookie})).data.length;
-  assert.equal(afterPreview, 4, "المعاينة لا تنشئ دفعات أو أوامر");
+  assert.equal(afterPreview, 6, "المعاينة لا تنشئ دفعات أو أوامر");
 
   const commit = await ctx.api("/api/imports/commit", {method: "POST", cookie: planner.cookie,
     body: {kind: "plan", csvText: bad, fileName: "bad.csv", mapping: preview.data.mapping, token: preview.data.token}});

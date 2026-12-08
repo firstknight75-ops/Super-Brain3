@@ -1,4 +1,3 @@
-import {evaluatePendingCcp,resolveCcp} from "./services/ccp.mjs";
 import {createServer} from "node:http";
 import {readFile, stat} from "node:fs/promises";
 import {extname, join, normalize, resolve} from "node:path";
@@ -7,7 +6,8 @@ import {fileURLToPath} from "node:url";
 import {openDb, one, many, count, getMeta, parse} from "./db.mjs";
 import {config} from "./config.mjs";
 import {authenticate, audit, createUser, listUsers, login, logout, requirePermission,
-  can, assertLineScope, ROLE_LABELS, PERMISSION_LABELS, userView} from "./lib/auth.mjs";
+  can, assertLineScope, ROLE_LABELS, PERMISSION_LABELS, userView,
+  isLoginLocked, failedLoginDelayMs, invalidateUserSessions} from "./lib/auth.mjs";
 import {HttpError, forbidden, notFound, bad} from "./lib/errors.mjs";
 import {nowIso, today, addDays} from "./lib/time.mjs";
 import {seed} from "./seed.mjs";
@@ -16,6 +16,8 @@ import {createBatch, getBatch, listBatches, listWorkOrders, readiness, recordCor
   currentRecipeVersion} from "./services/execution.mjs";
 import {qualityDashboard, recordCheck, placeHold, releaseHold, openRecall, recallDetail,
   recordRecallRecovery, closeRecall, allergies, requireCheckedBeforeRelease, specsFor} from "./services/quality.mjs";
+import {ccpMonitor, plansFor, recordCcpCheck, verifyCcpCheck, requireCcpClear, evaluatePendingCcp, resolveCcp} from "./services/ccp.mjs";
+import {resolveScan, createCarton, linkCartonShipment, cartonTrace} from "./services/trace-scan.mjs";
 import {inventoryView, suppliersScorecard, substitutes, shortageImpact, maintenanceView,
   createMaintenanceOrder, closeMaintenanceOrder, energyView, recordEnergy} from "./services/warehouse.mjs";
 import {latestCost, verifyCost} from "./lib/costing.mjs";
@@ -27,6 +29,15 @@ import {scenarioFacts, storeScenarioRow} from "./services/scenarios.mjs";
 import {strategyView, createObjective, createKeyResult, createInitiative, setAttribution, decisionTrace} from "./services/strategy.mjs";
 import {kpis, byLine, pulse, costSummary, profitability, dashboardFilters} from "./services/analytics.mjs";
 import {ingestEvents, deviceStatus} from "./services/sync.mjs";
+import {splitBatch, mergeBatches, batchLineage} from "./services/batch-links.mjs";
+import {recallAcceptanceGate, acceptRecallDrill, issuePassport, passportStatus, publicPassport,
+  revokePassport} from "./services/passport.mjs";
+import {recordSpcSample, spcChart} from "./services/spc.mjs";
+import {designateGolden, goldenView, predictYield} from "./services/golden.mjs";
+import {createSalesOrder, recordOrderShipment, setByproductPolicy, commercialProfitability,
+  listSalesOrders} from "./services/commercial.mjs";
+import {scheduleBoard} from "./services/scheduling.mjs";
+import {maintenanceForecast} from "./services/maintenance-forecast.mjs";
 
 const PUBLIC_DIR = resolve(config.root, "public");
 const CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -152,6 +163,47 @@ function routes() {
   });
   r("POST", "/api/batches/:id/reprocess", "batch.execute", ({db, params, body, user, requestId}) =>
     recordReprocess(db, {fromBatchId: params.id, toBatchId: body.toBatchId, qty: body.qty, user, requestId}));
+  r("POST", "/api/batches/:id/split", "batch.create", ({db, params, body, user, requestId}) =>
+    splitBatch(db, {batchId: params.id, quantities: body.quantities, reason: body.reason, user, requestId}));
+  r("POST", "/api/batches/merge", "batch.create", ({db, body, user, requestId}) =>
+    mergeBatches(db, {batchIds: body.batchIds, targetId: body.targetId, reason: body.reason, user, requestId}));
+  r("GET", "/api/batches/:id/lineage", "batch.read", ({db, params, user}) => batchLineage(db, params.id, user));
+  r("GET", "/api/batches/:id/passport", "batch.read", ({db, params, user}) => passportStatus(db, params.id, user));
+  r("POST", "/api/batches/:id/passport", "quality.release", ({db, params, user, requestId}) =>
+    issuePassport(db, {batchId: params.id, user, requestId}));
+  r("POST", "/api/passports/:id/revoke", "quality.release", ({db, params, body, user, requestId}) =>
+    revokePassport(db, {passportId: params.id, reason: body.reason, user, requestId}));
+  r("GET", "/api/passport/gate", "batch.read", ({db}) => recallAcceptanceGate(db));
+  r("POST", "/api/acceptances/recall", "recall.manage", ({db, body, user, requestId}) =>
+    acceptRecallDrill(db, {exerciseId: body.exerciseId, evidence: body.evidence, note: body.note, user, requestId}));
+  r("GET", "/api/public/passports/:token", null, ({db, params}) => publicPassport(db, params.token));
+  r("GET", "/api/spc", "quality.check", ({db, query}) =>
+    spcChart(db, {specId: query.specId, from: query.from, to: query.to}));
+  r("POST", "/api/spc/samples", "quality.check", ({db, body, user, requestId}) =>
+    recordSpcSample(db, {specId: body.specId, batchId: body.batchId, value: body.value,
+      measuredAt: body.measuredAt, clientEventId: body.clientEventId, user, requestId}));
+  r("GET", "/api/golden", "batch.read", ({db, query}) => goldenView(db, {itemId: query.itemId}));
+  r("POST", "/api/golden", "quality.release", ({db, body, user, requestId}) =>
+    designateGolden(db, {batchId: body.batchId, reason: body.reason, user, requestId}));
+  r("GET", "/api/golden/predict", "batch.read", ({db, query}) =>
+    predictYield(db, {itemId: query.itemId, plannedQty: query.qty, recipeVersionId: query.recipeVersionId}));
+  r("GET", "/api/commercial/orders", "cost.read", ({db, query}) =>
+    listSalesOrders(db, {status: query.status, customerId: query.customerId}));
+  r("POST", "/api/commercial/orders", "commercial.write", ({db, body, user, requestId}) =>
+    createSalesOrder(db, {customerId: body.customerId, itemId: body.itemId, qtyOrdered: body.qtyOrdered,
+      unitPrice: body.unitPrice, dueDate: body.dueDate, poRef: body.poRef, user, requestId}));
+  r("POST", "/api/commercial/orders/:id/shipments", "commercial.write", ({db, params, body, user, requestId}) =>
+    recordOrderShipment(db, {orderId: params.id, document: body.document, qty: body.qty,
+      shippedAt: body.shippedAt, invoiceDocument: body.invoiceDocument, user, requestId}));
+  r("POST", "/api/commercial/byproducts", "commercial.write", ({db, body, user, requestId}) =>
+    setByproductPolicy(db, {itemId: body.itemId, creditPerUnit: body.creditPerUnit, unit: body.unit,
+      note: body.note, effectiveFrom: body.effectiveFrom, user, requestId}));
+  r("GET", "/api/commercial/profitability", "cost.read", ({db, query}) =>
+    commercialProfitability(db, {from: query.from, to: query.to}));
+  r("GET", "/api/schedule", "plan.read", ({db, query, user}) =>
+    scheduleBoard(db, {from: query.from, days: query.days, user}));
+  r("GET", "/api/maintenance/forecast", "maintenance.read", ({db, query}) =>
+    maintenanceForecast(db, {windowDays: Number(query.days ?? 90)}));
   r("POST", "/api/batches/:id/cost/recompute", "batch.finish", ({db, params, body, user, requestId}) => {
     const cost = writeCost(db, params.id, user, {reason: body.reason});
     return cost;
@@ -173,7 +225,7 @@ function routes() {
       value: body.value, unit: body.unit, result: body.result, evidenceRef: body.evidenceRef,
       note: body.note, checkedAt: body.checkedAt, user, requestId});
     if (config.ccpSpecId) await evaluatePendingCcp(db);
-    return {...check,ccp:one(db,"SELECT state FROM ccp_checks WHERE check_id=?",check.id)?.state ?? null};
+    return {...check, ccp: one(db, "SELECT state FROM ccp_quality_checks WHERE check_id=?", check.id)?.state ?? null};
   });
   r("POST", "/api/quality/ccp/:id/resolve", "quality.release", ({db,params,body,user,requestId}) =>
     resolveCcp(db,{checkId:params.id,user,requestId,evidence:body.evidence}));
@@ -191,6 +243,7 @@ function routes() {
     const hold = one(db, "SELECT * FROM batch_holds WHERE id=?", params.id);
     if (!hold) throw notFound("الحجز غير موجود.");
     requireCheckedBeforeRelease(db, hold.batch_id);
+    requireCcpClear(db, hold.batch_id);
     const released = releaseHold(db, {holdId: params.id, note: body.note, evidence: body.evidence,
       approveConflict: body.approveConflict, user, requestId});
     const cost = writeCost(db, hold.batch_id, user, {reason: body.note});
@@ -202,8 +255,23 @@ function routes() {
   r("GET", "/api/quality", "batch.read", ({db, user}) => qualityDashboard(db, user));
   r("GET", "/api/quality/allergens", "batch.read", ({db}) => allergies(db));
 
+  r("GET", "/api/ccp/plans", "batch.read", ({db, query}) => plansFor(db, {itemId: query.itemId}));
+  r("GET", "/api/batches/:id/ccp", "batch.read", ({db, params, user}) => ccpMonitor(db, params.id, user));
+  r("POST", "/api/batches/:id/ccp-checks", "quality.check", ({db, params, body, user, requestId}) =>
+    recordCcpCheck(db, {batchId: params.id, planId: body.planId, value: body.value, measuredAt: body.measuredAt,
+      deviceRef: body.deviceRef, evidenceRef: body.evidenceRef, clientEventId: body.clientEventId, user, requestId}));
+  r("POST", "/api/ccp-checks/:id/verify", "quality.release", ({db, params, body, user, requestId}) =>
+    verifyCcpCheck(db, {checkId: params.id, correctiveAction: body.correctiveAction,
+      verificationRef: body.verificationRef, user, requestId}));
+
   r("GET", "/api/trace/forward", "trace.read", ({db, query, user}) => traceForward(db, query.lot, user));
   r("GET", "/api/trace/backward", "trace.read", ({db, query, user}) => traceBackward(db, query.code, user));
+  r("GET", "/api/scan", "batch.read", ({db, query, user}) => resolveScan(db, {code: query.code, user}));
+  r("POST", "/api/batches/:id/cartons", "output.record", ({db, params, body, user, requestId}) =>
+    createCarton(db, {batchId: params.id, qty: body.qty, clientEventId: body.clientEventId, user, requestId}));
+  r("POST", "/api/cartons/:code/shipment", "output.record", ({db, params, body, user, requestId}) =>
+    linkCartonShipment(db, {code: params.code, document: body.document, user, requestId}));
+  r("GET", "/api/cartons/:code", "batch.read", ({db, params, user}) => cartonTrace(db, params.code, user));
   r("POST", "/api/recall-drills", "recall.manage", async ({db,body,user}) => {
     const startedAt = Date.now();
     const lot = one(db,"SELECT id,lot_code FROM lots WHERE lot_code=?",String(body.lot ?? "").trim());
@@ -271,7 +339,7 @@ function routes() {
     if (body.action === "acknowledge") return factoryShift({...input,handoverId:body.handoverId});
     const facts = {
       ccp:many(db,`SELECT c.check_id AS id,b.code AS batch,'الجودة' AS owner,NULL AS dueAt
-        FROM ccp_checks c JOIN batches b ON b.id=c.batch_id
+        FROM ccp_quality_checks c JOIN batches b ON b.id=c.batch_id
         WHERE b.line_id=? AND c.state IN ('pending','deviation')
         UNION ALL SELECT 'missing:'||b.id,b.code,'الجودة',NULL
         FROM batches b JOIN work_orders w ON w.id=b.work_order_id JOIN quality_specs q ON q.item_id=w.item_id
@@ -410,6 +478,41 @@ function routes() {
       detail: {username: body.username, role: body.role, lineIds: body.lineIds ?? []}, requestId});
     return {id};
   });
+
+  const invalidateSessionsHandler = ({db, params, user, requestId}) => {
+    const targetId = params.id ?? user?.id;
+    if (params.id && (!user || (user.role !== "executive" && user.role !== "admin" && user.id !== params.id))) {
+      throw forbidden("لا يمكنك إبطال جلسات هذا المستخدم.");
+    }
+    const revoked = invalidateUserSessions(db, targetId);
+    audit(db, {user, action: "users.sessions.invalidate", entity: "user", entityId: targetId,
+      detail: {revoked}, requestId});
+    return {revoked};
+  };
+  r("POST", "/api/users/:id/invalidate-sessions", "users.manage", invalidateSessionsHandler);
+  r("POST", "/api/users/:id/revoke-sessions", "users.manage", invalidateSessionsHandler);
+  r("DELETE", "/api/users/:id/sessions", "users.manage", invalidateSessionsHandler);
+  r("POST", "/api/auth/invalidate-sessions", null, ({db, user, requestId}) => {
+    if (!user) throw new HttpError(401, "UNAUTHENTICATED", "الجلسة غير صالحة.");
+    const revoked = invalidateUserSessions(db, user.id);
+    audit(db, {user, action: "auth.sessions.invalidate", entity: "user", entityId: user.id,
+      detail: {revoked}, requestId});
+    return {revoked};
+  });
+  r("POST", "/api/auth/revoke-sessions", null, ({db, user, requestId}) => {
+    if (!user) throw new HttpError(401, "UNAUTHENTICATED", "الجلسة غير صالحة.");
+    const revoked = invalidateUserSessions(db, user.id);
+    audit(db, {user, action: "auth.sessions.invalidate", entity: "user", entityId: user.id,
+      detail: {revoked}, requestId});
+    return {revoked};
+  });
+  r("POST", "/api/auth/logout-all", null, ({db, user, requestId}) => {
+    if (!user) throw new HttpError(401, "UNAUTHENTICATED", "الجلسة غير صالحة.");
+    const revoked = invalidateUserSessions(db, user.id);
+    audit(db, {user, action: "auth.sessions.invalidate", entity: "user", entityId: user.id,
+      detail: {revoked}, requestId});
+    return {revoked};
+  });
   r("GET", "/api/audit", "audit.read", ({db, query}) => many(db, `SELECT * FROM audit_log
     ${query.entity ? "WHERE entity=?" : ""} ORDER BY at DESC LIMIT 200`, ...(query.entity ? [query.entity] : []))
     .map(row => ({...row, detail: parse(row.detail, null)})));
@@ -448,7 +551,6 @@ function routes() {
     const eligible = body.events.filter(event => !rejectedIds.has(event?.clientEventId));
     const result = eligible.length ? ingestEvents(db,{deviceId:body.deviceId,events:eligible,user,requestId}) :
       {accepted:0,duplicates:0,rejected:0,errors:[]};
-    if (config.ccpSpecId) await evaluatePendingCcp(db);
     return {...result,rejected:result.rejected + body.events.length - eligible.length,
       errors:[...result.errors,...policy.rejected]};
   });
@@ -556,7 +658,22 @@ export function createHandler(db) {
       if (url.pathname === "/api/auth/login" && req.method === "POST") {
         const body = await readBody(req);
         if (!user && !body.username) throw new HttpError(401, "UNAUTHENTICATED", "بيانات الدخول مطلوبة.");
-        const result = login(db, {username: body.username, password: body.password, ip});
+        const username = String(body.username ?? "");
+        const lock = isLoginLocked(db, username, ip);
+        if (lock.locked) {
+          return send(res, 429, {error: "تم تجاوز عدد محاولات الدخول؛ حاول لاحقًا.", code: "TOO_MANY_ATTEMPTS",
+            retryAfter: lock.retryAfter}, {"Retry-After": String(lock.retryAfter)});
+        }
+        let result;
+        try {
+          result = login(db, {username: body.username, password: body.password, ip});
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 401) {
+            const delay = failedLoginDelayMs(db, username, ip);
+            if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+          }
+          throw error;
+        }
         audit(db, {user: result.user, action: "auth.login", entity: "user", entityId: result.user.id, ip, requestId});
         const maxAge = config.sessionHours * 3600;
         const cookie = `bp_session=${encodeURIComponent(result.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secureCookies ? "; Secure" : ""}`;
@@ -565,7 +682,9 @@ export function createHandler(db) {
       if (url.pathname === "/api/health" && req.method === "GET") {
         return send(res, 200, {ok: true, at: nowIso(), timezone: config.timezone});
       }
-      if (!user) return send(res, 401, {error: "الجلسة غير صالحة أو منتهية.", code: "UNAUTHENTICATED"});
+      if (!user && !(req.method === "GET" && url.pathname.startsWith("/api/public/passports/"))) {
+        return send(res, 401, {error: "الجلسة غير صالحة أو منتهية.", code: "UNAUTHENTICATED"});
+      }
       const matched = router.match(req.method === "HEAD" ? "GET" : req.method, url.pathname);
       if (!matched) return send(res, 404, {error: "المسار غير موجود.", code: "NOT_FOUND"});
       const {route, params} = matched;
@@ -592,11 +711,6 @@ export async function startServer({port = config.port, host = config.host, quiet
   const db = openDb();
   if (config.seedDemo) seed(db, {});
   const server = createServer(createHandler(db));
-  if (config.ccpSpecId && config.brain.clientKey) {
-    const timer = setInterval(() => void evaluatePendingCcp(db).catch(console.error),60_000);
-    timer.unref();
-    server.once("close",() => clearInterval(timer));
-  }
   server.requestTimeout = 30_000;
   await new Promise((resolvePromise, reject) => {
     server.once("error", reject);
@@ -604,6 +718,11 @@ export async function startServer({port = config.port, host = config.host, quiet
   });
   const actual = server.address().port;
   let timer;
+  if (config.ccpSpecId && config.brain.clientKey) {
+    const timer = setInterval(() => void evaluatePendingCcp(db).catch(console.error), 60_000);
+    timer.unref();
+    server.once("close", () => clearInterval(timer));
+  }
   if (config.brain.clientKey && process.env.BP_AUTOSYNC !== "0") {
     timer = setInterval(() => { flushOutbox(db).catch(() => {}); }, 60_000);
     timer.unref();

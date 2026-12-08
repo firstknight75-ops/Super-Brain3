@@ -3,7 +3,7 @@ import {insert, many, one, count} from "../db.mjs";
 import {nowIso, today} from "../lib/time.mjs";
 import {HttpError, bad, conflict, notFound, forbidden, auditReason, number, text} from "../lib/errors.mjs";
 import {assertLineScope, audit} from "../lib/auth.mjs";
-import {ccpGate,queueCcp} from "./ccp.mjs";
+import {ccpGate, queueCcp} from "./ccp.mjs";
 import {outputTotals} from "./execution.mjs";
 
 export function specsFor(db, {itemId, stageId}) {
@@ -50,10 +50,10 @@ export function recordCheck(db, {batchId, stageId, specId, parameter, value, uni
       result: verdict, checked_at: checked, checked_by: user.id, evidence_ref: evidenceRef ?? null,
       note: note ?? null, client_event_id: clientEventId ?? null,
     });
+    queueCcp(db, batchId, id, specId, checked);
     audit(db, {user, action: "quality.check", entity: "batch", entityId: batchId,
       detail: {parameter: spec?.parameter ?? parameter, value: measured, unit: spec?.unit ?? unit,
         result: verdict, evidence: evidenceRef ?? null, specId: specId ?? null}, requestId});
-    queueCcp(db,batchId,id,specId,checked);
     db.exec("RELEASE quality_check");
   } catch (error) {
     db.exec("ROLLBACK TO quality_check; RELEASE quality_check");
@@ -119,9 +119,9 @@ export function qualityDashboard(db, user) {
   const failed = count(db, `SELECT COUNT(*) AS n FROM quality_checks q JOIN batches b ON b.id=q.batch_id
     ${where ? where + " AND" : "WHERE"} q.result='fail'`, ...params);
   const heldQty = holds.reduce((sum, hold) => sum + Number(hold.qty), 0);
-  const ccp = many(db,`SELECT c.check_id,c.state,b.code AS batch_code,q.parameter,q.value,q.unit,q.checked_at
-    FROM ccp_checks c JOIN batches b ON b.id=c.batch_id JOIN quality_checks q ON q.id=c.check_id
-    ${where ? where + " AND" : "WHERE"} c.state IN ('pending','deviation') ORDER BY q.checked_at DESC`, ...params);
+  const ccp = many(db,`SELECT c.id,b.code AS batch_code,p.code AS plan_code,p.parameter,c.value,c.unit,c.verdict,c.measured_at,c.verified_at
+    FROM ccp_checks c JOIN ccp_plans p ON p.id=c.plan_id JOIN batches b ON b.id=c.batch_id
+    ${where ? where + " AND" : "WHERE"} (c.verdict='fail' OR c.verified_at IS NULL) ORDER BY c.measured_at DESC LIMIT 50`, ...params);
   return {holds, checks, ccp, failedChecks: failed, heldQty};
 }
 
@@ -193,7 +193,7 @@ export function allergies(db) {
 
 /** Release of held quantity requires at least one passing pre-release check for the item. */
 export function requireCheckedBeforeRelease(db, batchId) {
-  ccpGate(db,batchId);
+  ccpGate(db, batchId);
   const itemId = one(db, `SELECT wo.item_id FROM batches b JOIN work_orders wo ON wo.id=b.work_order_id
     WHERE b.id=?`, batchId)?.item_id;
   const specs = count(db, "SELECT COUNT(*) AS n FROM quality_specs WHERE item_id=? AND (stage_id IS NULL OR stage_id IN (SELECT id FROM stages WHERE line_id=(SELECT line_id FROM batches WHERE id=?)))", itemId, batchId);

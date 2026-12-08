@@ -40,6 +40,7 @@ export const PERMISSION_LABELS = {
   "maintenance.read": "عرض الصيانة",
   "maintenance.write": "إدارة الصيانة",
   "cost.read": "عرض التكلفة",
+  "commercial.write": "إدارة الطلبات والشحنات التجارية",
   "cost.verify": "اعتماد التكلفة",
   "erp.submit": "إرسال الفعلي إلى ERP",
   "erp.retry": "إعادة محاولة ERP",
@@ -61,7 +62,7 @@ const BASE = ["batch.read", "plan.read", "decision.read", "sync.read"];
 
 export const ROLE_PERMISSIONS = {
   executive: ALL,
-  planning: [...BASE, "plan.write", "import.data", "batch.create", "batch.finish", "cost.read", "strategy.read", "inventory.read"],
+  planning: [...BASE, "plan.write", "import.data", "batch.create", "batch.finish", "cost.read", "strategy.read", "inventory.read", "commercial.write"],
   production: [...BASE, "batch.create", "batch.execute", "batch.finish", "batch.close", "output.record", "material.consume",
     "downtime.record", "cost.read", "decision.execute", "quality.check", "trace.read", "inventory.read",
     "maintenance.read", "sync.read"],
@@ -72,7 +73,7 @@ export const ROLE_PERMISSIONS = {
   warehouse: [...BASE, "inventory.read", "inventory.write", "material.issue", "material.return", "trace.read", "supplier.read"],
   maintenance: [...BASE, "maintenance.read", "maintenance.write", "downtime.record"],
   finance: [...BASE, "cost.read", "cost.verify", "erp.submit", "erp.retry", "decision.execute", "decision.measure",
-    "strategy.read", "inventory.read", "trace.read"],
+    "strategy.read", "inventory.read", "trace.read", "commercial.write"],
   admin: [...ALL.filter(permission => !["decision.approve", "strategy.write", "quality.release", "erp.submit", "batch.close"].includes(permission))],
 };
 
@@ -124,11 +125,71 @@ export function userView(db, user) {
   };
 }
 
+const LOGIN_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_LOCKOUT_THRESHOLD = 5;
+const LOGIN_LOCKOUT_MS = 30 * 1000;
+const LOGIN_BASE_DELAY_MS = 100;
+const LOGIN_MAX_DELAY_MS = 1000;
+
+function normalizedUsername(username) {
+  return String(username ?? "").trim().toLowerCase();
+}
+
+export function recordLoginAttempt(db, {username, ip, success = false, userId = null}) {
+  const name = normalizedUsername(username);
+  insert(db, "login_attempts", {
+    id: randomUUID(), username: name, ip: ip ?? "", attempted_at: nowIso(),
+    success: success ? 1 : 0, user_id: userId ?? null,
+  });
+  return name;
+}
+
+export function recentFailedLoginCount(db, username, ip, now = Date.now()) {
+  const name = normalizedUsername(username);
+  const cutoff = new Date(now - LOGIN_FAILURE_WINDOW_MS).toISOString();
+  const row = one(db, `SELECT COUNT(*) AS n FROM login_attempts
+    WHERE username=? AND ip=? AND success=0 AND attempted_at>=?`, name, ip ?? "", cutoff);
+  return Number(row?.n ?? 0);
+}
+
+export function isLoginLocked(db, username, ip, now = Date.now()) {
+  const name = normalizedUsername(username);
+  const failures = recentFailedLoginCount(db, name, ip, now);
+  if (failures < LOGIN_LOCKOUT_THRESHOLD) return {locked: false, retryAfter: 0, failures};
+  const last = one(db, `SELECT attempted_at FROM login_attempts
+    WHERE username=? AND ip=? AND success=0 ORDER BY attempted_at DESC LIMIT 1`, name, ip ?? "");
+  const lockedUntil = last ? Date.parse(last.attempted_at) + LOGIN_LOCKOUT_MS : now;
+  if (lockedUntil <= now) {
+    db.prepare("DELETE FROM login_attempts WHERE username=? AND ip=? AND success=0").run(name, ip ?? "");
+    return {locked: false, retryAfter: 0, failures: 0};
+  }
+  return {locked: true, retryAfter: Math.max(1, Math.ceil((lockedUntil - now) / 1000)), failures};
+}
+
+export function failedLoginDelayMs(db, username, ip, now = Date.now()) {
+  const failures = recentFailedLoginCount(db, username, ip, now);
+  if (failures <= 1) return 0;
+  return Math.min(LOGIN_MAX_DELAY_MS, LOGIN_BASE_DELAY_MS * 2 ** (failures - 1));
+}
+
+export function clearFailedLogins(db, username, ip) {
+  const name = normalizedUsername(username);
+  db.prepare("DELETE FROM login_attempts WHERE username=? AND ip=? AND success=0").run(name, ip ?? "");
+}
+
 export function login(db, {username, password, ip}) {
+  const name = normalizedUsername(username);
+  const lock = isLoginLocked(db, name, ip);
+  if (lock.locked) {
+    throw new HttpError(429, "TOO_MANY_ATTEMPTS", "تم تجاوز عدد محاولات الدخول؛ حاول لاحقًا.", {retryAfter: lock.retryAfter});
+  }
   const user = findUser(db, username);
   if (!user || !verifyPassword(password, user.password_hash)) {
+    recordLoginAttempt(db, {username: name, ip, success: false, userId: user?.id});
     throw new HttpError(401, "UNAUTHENTICATED", "اسم المستخدم أو كلمة المرور غير صحيحة.");
   }
+  clearFailedLogins(db, name, ip);
+  recordLoginAttempt(db, {username: name, ip, success: true, userId: user.id});
   const token = randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(token).digest("hex");
   const now = new Date();
@@ -145,6 +206,15 @@ export function logout(db, token) {
   const tokenHash = createHash("sha256").update(token).digest("hex");
   db.prepare("DELETE FROM sessions WHERE token_hash=?").run(tokenHash);
 }
+
+export function invalidateUserSessions(db, userId) {
+  if (!userId) return 0;
+  const result = db.prepare("DELETE FROM sessions WHERE user_id=?").run(userId);
+  return Number(result?.changes ?? 0);
+}
+export const revokeUserSessions = invalidateUserSessions;
+export const clearUserSessions = invalidateUserSessions;
+export const invalidateSessions = invalidateUserSessions;
 
 export function authenticate(db, token) {
   if (!token) return null;

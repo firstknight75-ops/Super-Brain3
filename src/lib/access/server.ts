@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { basename, dirname, join, resolve } from "node:path";
 import { isIP } from "node:net";
 import {decryptSecret,encryptSecret,generateRecoveryCodes,mfaKey,newSecret,recoveryDigest,totpStep} from "./mfa";
+import {appendAudit,auditChainReport,ensureAuditChain,writeAuditCheckpoint} from "./audit-chain";
 import { DatabaseSync } from "node:sqlite";
 import { accountOperations, initialPermissions, permissionLabels, permissionPresets, seedUsers } from "@/lib/access/seed";
 import { CycleError } from "@/lib/cycle/actions";
@@ -156,6 +157,7 @@ function database() {
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   } catch (error) { db.close(); throw error; }
+  ensureAuditChain(db);
   connection = db;
   return db;
 }
@@ -456,6 +458,15 @@ export function accountList() {
     audit: db.prepare("SELECT actor,target,action,at FROM account_audit ORDER BY id DESC LIMIT 20").all(),
   };
 }
+export function auditChainStatus(actor:AppUser){
+  if(!["gm","admin"].includes(actor.role))throw new AccessError(403,"سلسلة التدقيق متاحة للإدارة فقط.");
+  return auditChainReport(database());
+}
+export function createAuditCheckpoint(actor:AppUser){
+  if(!["gm","admin"].includes(actor.role))throw new AccessError(403,"نقاط تحقق التدقيق متاحة للإدارة فقط.");
+  try{return writeAuditCheckpoint(database());}
+  catch(error){throw new AccessError(503,error instanceof Error?error.message:"تعذر إنشاء نقطة تحقق التدقيق.");}
+}
 export function managedAccounts(actor:AppUser){
   if(!mayOpenAccountManagement(actor))throw new AccessError(403,"إدارة الحسابات لصاحب الصلاحية.");
   if(actor.role!=="gm")return accountList();
@@ -482,8 +493,7 @@ export function changePassword(request: Request, data: Record<string, unknown>) 
   try {
     upsert(db, user, hashPassword(password));
     db.prepare("DELETE FROM sessions WHERE account=?").run(user.id);
-    db.prepare("INSERT INTO account_audit (actor,target,action,at) VALUES (?,?,?,?)")
-      .run(user.username, user.username, "تغيير كلمة المرور", new Date().toISOString());
+    appendAudit(db, {actor:user.username, target:user.username, action:"تغيير كلمة المرور", at:new Date().toISOString()});
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
   return logout(request);
@@ -497,8 +507,7 @@ export function restoreOwnPermissions(actor: AppUser) {
   try {
     upsert(db, { ...actor, permissions: [...permissionPresets.gm] });
     db.prepare("DELETE FROM account_cities WHERE account=?").run(actor.id);
-    db.prepare("INSERT INTO account_audit (actor,target,action,at) VALUES (?,?,?,?)")
-      .run(actor.username, actor.username, "استعادة صلاحيات المالك الأساسية", new Date().toISOString());
+    appendAudit(db, {actor:actor.username, target:actor.username, action:"استعادة صلاحيات المالك الأساسية", at:new Date().toISOString()});
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
   return { user: parse(db.prepare("SELECT * FROM accounts WHERE id=?").get(actor.id)!) };
@@ -546,8 +555,8 @@ export function updatePageVisibility(actor:AppUser,input:Record<string,unknown>)
       throw new AccessError(403,"ظهور الصفحة يتطلب صلاحية الحساب وترخيص الميزة.");
     if(visible)db.prepare("DELETE FROM account_hidden_pages WHERE account=? AND page=?").run(id,entry.key);
     else db.prepare("INSERT OR IGNORE INTO account_hidden_pages(account,page) VALUES(?,?)").run(id,entry.key);
-    db.prepare("INSERT INTO account_audit(actor,target,action,at) VALUES(?,?,?,?)")
-      .run(actor.username,String(target.username),(visible?"إظهار صفحة ":"إخفاء صفحة ")+entry.title,new Date().toISOString());
+    appendAudit(db,{actor:actor.username,target:String(target.username),
+      action:(visible?"إظهار صفحة ":"إخفاء صفحة ")+entry.title,at:new Date().toISOString()});
     db.exec("COMMIT");
   }catch(error){db.exec("ROLLBACK");throw error;}
   return pageVisibilityAccounts(actor);
@@ -620,8 +629,7 @@ export function updateAccounts(actor: AppUser, input: Record<string, unknown>) {
         label = "حذف الحساب";
       } else throw new AccessError(403, "هذا الإجراء غير متاح للحساب.");
     }
-    db.prepare("INSERT INTO account_audit (actor,target,action,at) VALUES (?,?,?,?)")
-      .run(actor.username, target.username, label, new Date().toISOString());
+    appendAudit(db, {actor:actor.username, target:target.username, action:label, at:new Date().toISOString()});
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
   return managedAccounts(actor);

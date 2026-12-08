@@ -35,6 +35,10 @@ export function shiftBoard(facts: Facts) {
   const alerts = profiles.map(profile => statusFor(profile,profiles,now.getTime())).flatMap(source => source.alertId ? [{
     id:source.alertId, kind:source.alertKind, subject:`${source.source} · ${source.period}`,
     owner:source.owner,dueAt:source.dueAt, missing:source.missingKeys.length, invalid:source.invalidRows.length, differences:source.reconciliation?.differenceCount,
+    // What the alert blocks, and why the last delivery was refused (if it was).
+    blocks:source.state === "missing" || source.state === "incomplete" || source.alertKind === "input_incomplete"
+      ? "execution" : "financial_reconciliation",
+    reason:source.lastRejection?.reason ?? null,
   }] : []);
   return [
     ...facts.ccp.map(row => ({id:`ccp:${row.id}`,kind:row.id.startsWith("missing:")?"ccp_missing":"ccp",subject:row.batch,owner:row.owner,dueAt:row.dueAt})),

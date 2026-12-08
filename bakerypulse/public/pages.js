@@ -1,6 +1,6 @@
 import {api, store, can, go} from "./store.js";
 import {esc, money, integer, decimal, pct, at, shortDay, badge, toast, openModal, closeModal,
-  field, empty, pageHeader, progress, detailRow, signed, STATUS_LABELS} from "./ui.js";
+  field, empty, pageHeader, progress, detailRow, signed, STATUS_LABELS, uomLabel} from "./ui.js";
 
 const todayIso = () => new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Baghdad"}).format(new Date());
 const addDays = (iso, days) => {
@@ -190,7 +190,7 @@ export async function renderInventory(target, ctx) {
           <span class="tiny muted">التغطية = الرصيد ÷ متوسط الاستهلاك اليومي (٣٠ يومًا)</span></div>
           <div class="table-wrap"><table><thead><tr><th>المادة</th><th>الرصيد</th><th>ERP</th><th>الفرق</th><th>التغطية</th><th>ينتهي قريبًا</th><th>القيمة</th><th></th></tr></thead>
             <tbody>${inventory.map(item => `<tr>
-              <td>${esc(item.name)}<div class="tiny muted mono">${esc(item.code)} · ${esc(item.uom)}</div></td>
+              <td>${esc(item.name)}<div class="tiny muted mono">${esc(item.code)} · ${esc(uomLabel(item.uom))}</div></td>
               <td class="numeric">${decimal(item.onHand)}</td>
               <td class="numeric">${item.erpQty === null ? "—" : decimal(item.erpQty)}</td>
               <td class="numeric">${item.variance === null ? "—" : badge(Math.abs(item.variance) > 1 ? "danger" : "ok", signed(item.variance))}</td>
@@ -205,7 +205,7 @@ export async function renderInventory(target, ctx) {
           ${impact.length ? `<div class="table-wrap"><table><thead><tr><th>الأمر</th><th>الموعد</th><th>المنتج</th><th>النقص</th></tr></thead>
             <tbody>${impact.map(row => `<tr><td class="mono">${esc(row.workOrder)}</td><td>${esc(row.dueDate)}</td>
               <td>${esc(row.item)}<div class="tiny muted">${esc(row.line)} · ${integer(row.qty)}</div></td>
-              <td class="small">${row.shortages.map(short => `${esc(short.item)}: ${decimal(short.shortage)} ${esc(short.uom)}`).join("<br>")}</td></tr>`).join("")}</tbody></table></div>`
+              <td class="small">${row.shortages.map(short => `${esc(short.item)}: ${decimal(short.shortage)} ${esc(uomLabel(short.uom))}`).join("<br>")}</td></tr>`).join("")}</tbody></table></div>`
             : `<div class="okbox">لا نقص مؤثر في نافذة ٧ أيام.</div>`}
         </div>
         <div class="card"><div class="card-title"><h2>تقييم الموردين</h2><span class="tiny muted">الالتزام والكمية والرفض</span></div>
@@ -258,7 +258,7 @@ export async function renderInventory(target, ctx) {
       const rows = await api(`/api/inventory/substitutes?itemId=${button.dataset.sub}`);
       openModal({title: "بدائل ضمن المواصفة", submitLabel: "إغلاق", wide: true,
         body: rows.length ? `<div class="table-wrap"><table><thead><tr><th>البديل</th><th>متاح</th><th>أقرب صلاحية</th><th>فرق السعر</th></tr></thead>
-          <tbody>${rows.map(row => `<tr><td>${esc(row.name)}</td><td class="numeric">${decimal(row.available)} ${esc(row.uom)}</td>
+          <tbody>${rows.map(row => `<tr><td>${esc(row.name)}</td><td class="numeric">${decimal(row.available)} ${esc(uomLabel(row.uom))}</td>
           <td>${esc(row.nearest_expiry ?? "—")}</td><td class="numeric">${row.costDeltaPct === null ? "—" : `${row.costDeltaPct}%`}</td></tr>`).join("")}</tbody></table></div>
           <div class="warnbox">${esc(rows[0].approval)}</div>` : empty("لا بدائل متاحة برصيد."),
         onSubmit: async () => { closeModal(); }});
@@ -867,13 +867,13 @@ function roleAllows(role, permission) {
   // Mirrors server-side defaults for display only; enforcement is always server-side.
   const map = {
     executive: "ALL",
-    planning: ["batch.read", "plan.read", "decision.read", "sync.read", "plan.write", "import.data", "batch.create", "batch.finish", "cost.read", "strategy.read", "inventory.read"],
+    planning: ["batch.read", "plan.read", "decision.read", "sync.read", "plan.write", "import.data", "batch.create", "batch.finish", "cost.read", "strategy.read", "inventory.read", "commercial.write"],
     production: ["batch.read", "plan.read", "decision.read", "sync.read", "batch.create", "batch.execute", "batch.finish", "batch.close", "output.record", "material.consume", "downtime.record", "cost.read", "decision.execute", "quality.check", "trace.read", "inventory.read", "maintenance.read"],
     operator: ["batch.read", "plan.read", "batch.execute", "output.record", "material.issue", "material.consume", "downtime.record", "quality.check", "sync.read"],
     quality: ["batch.read", "plan.read", "decision.read", "sync.read", "quality.check", "quality.hold", "quality.release", "trace.read", "recall.manage", "inventory.read", "batch.finish", "output.record"],
     warehouse: ["batch.read", "plan.read", "decision.read", "sync.read", "inventory.read", "inventory.write", "material.issue", "material.return", "trace.read", "supplier.read"],
     maintenance: ["batch.read", "plan.read", "decision.read", "sync.read", "maintenance.read", "maintenance.write", "downtime.record"],
-    finance: ["batch.read", "plan.read", "decision.read", "sync.read", "cost.read", "cost.verify", "erp.submit", "erp.retry", "decision.measure", "strategy.read", "inventory.read", "trace.read"],
+    finance: ["batch.read", "plan.read", "decision.read", "sync.read", "cost.read", "cost.verify", "erp.submit", "erp.retry", "decision.measure", "strategy.read", "inventory.read", "trace.read", "commercial.write"],
     admin: ["batch.read", "plan.read", "decision.read", "sync.read", "cost.read", "import.data", "integration.manage", "users.manage", "audit.read", "strategy.read", "inventory.read"],
   };
   if (map[role] === "ALL") return true;
