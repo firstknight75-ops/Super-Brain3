@@ -115,6 +115,13 @@ nav a.active .ico { opacity: 1; }
 .crumb { flex: 1; min-width: 0; }
 .crumb p { color: var(--muted); font-size: .8rem; }
 .top-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.scan-form { display: flex; gap: 6px; align-items: center; }
+.scan-form input {
+  width: 210px; padding: 7px 11px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: .82rem;
+}
+.scan-form input:focus-visible { outline: 2px solid var(--brand, #0f3d38); outline-offset: 2px; }
+@media (max-width: 720px) { .scan-form input { width: 150px; } }
 .pill { background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 4px 11px; font-size: .78rem; color: var(--ink-2); }
 .pill.subtle { background: transparent; }
 .menu { display: none; color: var(--ink); border-color: var(--line); }

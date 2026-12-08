@@ -107,6 +107,33 @@ document.getElementById("sync-pill")?.addEventListener("click", () => {
     }});
 });
 
+document.getElementById("scan-form")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const input = document.getElementById("scan-code");
+  const code = input.value.trim();
+  if (!code) return;
+  try {
+    const result = await api(`/api/scan?code=${encodeURIComponent(code)}`);
+    input.value = "";
+    if (result.type === "batch") {
+      toast(`دفعة ${result.batch.code}`, "ok");
+      go(`batches/${result.batch.id}`);
+    } else if (result.type === "carton") {
+      toast(`كرتونة ${result.carton.code} · ${result.batch.code}${result.carton.shipment_document ? ` · شحنة ${result.carton.shipment_document}` : ""}`, "ok");
+      go(`batches/${result.batch.id}`);
+    } else if (result.type === "work_order") {
+      toast(`أمر تصنيع ${result.workOrder.code}`, "ok");
+      go("plan");
+    } else {
+      toast(`تشغيلة ${result.lot.lot_code} · ${integer(result.batches.length)} دفعة مرتبطة`, "ok");
+      go("inventory");
+    }
+  } catch (error) {
+    toast(error.message, "danger");
+    input.select();
+  }
+});
+
 async function refreshSync() {
   const pill = document.getElementById("sync-pill");
   if (!pill || !can("sync.read")) return;
@@ -526,7 +553,11 @@ async function renderBatch(target, id) {
   if (tab === "materials") { panel.innerHTML = batchMaterials(batch); bindMaterials(batch, id); }
   if (tab === "outputs") { panel.innerHTML = batchOutputs(batch); bindOutputs(batch, id); }
   if (tab === "downtime") { panel.innerHTML = batchDowntime(batch); bindDowntime(batch, id); }
-  if (tab === "quality") { panel.innerHTML = batchQuality(batch); bindQuality(batch, id); }
+  if (tab === "quality") {
+    // CCP is additive: if the monitor is unavailable the quality tab still works.
+    const ccp = await api(`/api/batches/${id}/ccp`).catch(() => null);
+    panel.innerHTML = batchQuality(batch, ccp); bindQuality(batch, id);
+  }
   if (tab === "cost") { panel.innerHTML = batchCost(batch); bindCost(batch, id); }
   if (tab === "decision") { panel.innerHTML = batchDecision(batch); bindDecision(batch, id); }
 }
@@ -648,9 +679,10 @@ function batchDowntime(batch) {
   </div>`;
 }
 
-function batchQuality(batch) {
+function batchQuality(batch, ccp = null) {
   ensureBindings(batch, batch.id);
   return `<div class="grid side">
+    ${ccpCard(batch, ccp)}
     <div class="card"><div class="card-title"><h2>الفحوص</h2><button class="btn primary sm" id="add-check">فحص جديد</button></div>
       ${batch.checks.length ? `<div class="table-wrap"><table><thead><tr><th>الوقت</th><th>الفحص</th><th>القيمة</th><th>النتيجة</th><th>الدليل</th><th>الفاحص</th></tr></thead>
         <tbody>${batch.checks.map(row => `<tr><td class="small">${at(row.checked_at)}</td><td>${esc(row.parameter)}</td>
@@ -897,8 +929,93 @@ function bindDowntime(batch, id) {
   document.getElementById("quick-downtime")?.addEventListener("click", () => downtimeModal(batch));
 }
 
+const CCP_STATE_LABELS = {ok:"منتظم", missing:"فحص غائب", overdue:"فحص متأخر", escalated:"تصعيد", failed:"تجاوز غير معالج"};
+const CCP_STATE_TONES = {ok:"ok", missing:"warn", overdue:"warn", escalated:"danger", failed:"danger"};
+
+function ccpCard(batch, ccp) {
+  if (!ccp) return `<div class="card" style="grid-column:1/-1"><div class="card-title"><h2>مراقبة CCP</h2></div>
+    ${empty("تعذّر تحميل حالة CCP لهذه الدفعة.", "أعد تحميل الصفحة؛ لا تتأثر بقية فحوص الجودة.")}</div>`;
+  if (!ccp.plans.length) return `<div class="card" style="grid-column:1/-1"><div class="card-title"><h2>مراقبة CCP</h2></div>
+    ${empty("لا خطة CCP مفعّلة لصنف هذه الدفعة.", "تُعتمد الخطط من خطة HACCP للمصنع.")}</div>`;
+  const rows = ccp.plans.map(plan => {
+    const last = plan.lastCheck;
+    const verify = last?.verdict === "fail" && !last.verifiedAt && can("quality.release")
+      ? `<button class="btn ok sm" data-ccp-verify="${esc(last.id)}">تحقق من المعالجة</button>` : "";
+    const entry = can("quality.check") ? `<button class="btn sm" data-ccp-check="${esc(plan.planId)}">فحص</button>` : "";
+    return `<tr>
+      <td><span class="mono small">${esc(plan.code)}</span><div class="tiny muted">${esc(plan.parameter)} · v${integer(plan.planVersion)}</div></td>
+      <td class="numeric small">${decimal(plan.limits.min)}–${decimal(plan.limits.max)} ${esc(plan.unit)}</td>
+      <td class="numeric small">${integer(plan.frequencyMinutes)} د</td>
+      <td class="small">${last ? `${decimal(last.value)} ${esc(plan.unit)} · ${badge(last.verdict)}<div class="tiny muted">${at(last.measuredAt)}</div>` : "—"}</td>
+      <td class="small">${at(plan.nextDueAt)}${plan.minutesLate ? `<div class="tiny muted">تأخر ${integer(plan.minutesLate)} د</div>` : ""}</td>
+      <td><span class="badge ${CCP_STATE_TONES[plan.state] ?? "neutral"}">${esc(CCP_STATE_LABELS[plan.state] ?? plan.state)}</span>
+        ${plan.failedUnverified ? `<div class="tiny muted">${integer(plan.failedUnverified)} تجاوز بانتظار التحقق</div>` : ""}</td>
+      <td>${entry} ${verify}</td>
+    </tr>`;
+  }).join("");
+  return `<div class="card" style="grid-column:1/-1">
+    <div class="card-title"><h2>مراقبة CCP</h2>
+      <div class="actions"><span class="tiny muted">الوحدة والتواتر من الخطة المعتمدة</span>
+      ${can("quality.check") ? `<button class="btn primary sm" id="add-ccp">تسجيل فحص CCP</button>` : ""}</div></div>
+    ${ccp.blocksRelease ? `<div class="warnbox" style="margin-bottom:10px">الإفراج موقوف حتى استكمال المراقبة والتحقق من أي تجاوز.</div>` : ""}
+    <div class="table-wrap"><table><thead><tr><th>الخطة</th><th>الحد</th><th>التواتر</th><th>آخر فحص</th><th>الاستحقاق</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+  </div>`;
+}
+
+function ccpCheckModal(batch, ccp, planId) {
+  const plans = ccp?.plans ?? [];
+  if (!plans.length) { toast("لا خطة CCP مفعّلة لصنف هذه الدفعة.", "warn"); return; }
+  const selected = plans.find(plan => plan.planId === planId) ?? plans[0];
+  openModal({title: `فحص CCP — ${batch.code}`, submitLabel: "تسجيل الفحص",
+    hint: "القيمة والوحدة من خطة CCP المعتمدة. تجاوز الحد يحجز الدفعة تلقائيًا.",
+    body: `${field("الخطة", "planId", {required: true, value: selected.planId,
+        options: plans.map(plan => [plan.planId, `${plan.code} · ${plan.parameter} (${decimal(plan.limits.min)}–${decimal(plan.limits.max)} ${plan.unit})`])})}
+      <div class="form-grid">
+        ${field("القيمة المقاسة", "value", {type: "number", required: true, step: "0.01", help: `الوحدة: ${selected.unit}`})}
+        ${field("وقت القياس (اتركه فارغًا للآن)", "measuredAt", {type: "datetime-local"})}
+        ${field("مرجع الدليل أو الصورة", "evidenceRef", {required: false, placeholder: "CCP-PHOTO-01"})}
+        ${field("مرجع الجهاز", "deviceRef", {required: false, placeholder: "OVEN-PROBE-1"})}
+      </div>`,
+    onSubmit: async values => {
+      const result = await api(`/api/batches/${batch.id}/ccp-checks`, {method: "POST", body: {
+        planId: values.planId, value: Number(values.value),
+        measuredAt: values.measuredAt ? new Date(values.measuredAt).toISOString() : undefined,
+        evidenceRef: values.evidenceRef || undefined, deviceRef: values.deviceRef || undefined,
+      }});
+      const unit = plans.find(plan => plan.planId === values.planId)?.unit ?? "";
+      toast(result.verdict === "pass" ? `فحص CCP ناجح · ${decimal(result.check.value)} ${unit}`
+        : `تجاوز حد CCP · ${decimal(result.check.value)} ${unit} · حجز تلقائي`, result.verdict === "pass" ? "ok" : "danger");
+      reloadBatch(batch.id);
+    }});
+}
+
+function ccpVerifyModal(batch, checkId) {
+  openModal({title: "التحقق من معالجة تجاوز CCP", submitLabel: "تحقق واعتماد",
+    hint: "يُحفظ إجراء المعالجة ومرجعه في سجل التدقيق قبل السماح بالإفراج.",
+    body: `${field("إجراء المعالجة", "correctiveAction", {type: "textarea", required: true,
+        help: "12 محرفًا على الأقل."})}
+      ${field("مرجع التحقق", "verificationRef", {required: true, placeholder: "CCP-CAPA-01"})}`,
+    onSubmit: async values => {
+      await api(`/api/ccp-checks/${checkId}/verify`, {method: "POST",
+        body: {correctiveAction: values.correctiveAction, verificationRef: values.verificationRef}});
+      toast("تم التحقق من معالجة تجاوز CCP", "ok");
+      reloadBatch(batch.id);
+    }});
+}
+
 function bindQuality(batch, id) {
   document.getElementById("add-check")?.addEventListener("click", () => checkModal(batch));
+  document.getElementById("add-ccp")?.addEventListener("click", async () => {
+    const ccp = await api(`/api/batches/${batch.id}/ccp`);
+    ccpCheckModal(batch, ccp);
+  });
+  document.querySelectorAll("[data-ccp-check]").forEach(button => button.addEventListener("click", async () => {
+    const ccp = await api(`/api/batches/${batch.id}/ccp`);
+    ccpCheckModal(batch, ccp, button.dataset.ccpCheck);
+  }));
+  document.querySelectorAll("[data-ccp-verify]").forEach(button =>
+    button.addEventListener("click", () => ccpVerifyModal(batch, button.dataset.ccpVerify)));
   document.getElementById("quick-check")?.addEventListener("click", () => checkModal(batch));
   document.getElementById("hold")?.addEventListener("click", () => {
     openModal({title: `حجز دفعة ${batch.code}`, submitLabel: "حجز الكمية", danger: true,
