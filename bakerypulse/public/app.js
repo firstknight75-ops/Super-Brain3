@@ -211,7 +211,7 @@ function setupShiftBoard(panel) {
     <div data-shift-results></div>`;
   const select = panel.querySelector("select");
   const result = panel.querySelector("[data-shift-results]");
-  const names = {hold:"حجز جودة", quality:"فحص فاشل", late:"دفعة متأخرة",
+  const names = {ccp:"حجز وقائي CCP",ccp_missing:"فحص CCP مطلوب",hold:"حجز جودة", quality:"فحص فاشل", late:"دفعة متأخرة",
     missing:"ملف ERP متأخر", incomplete:"بيانات ERP ناقصة",
     mismatch:"فروق مطابقة ERP", reference_unavailable:"مرجع ERP غير متاح"};
   const entries = rows => rows.map(row =>

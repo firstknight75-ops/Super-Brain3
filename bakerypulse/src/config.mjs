@@ -21,6 +21,7 @@ export const config = {
   secureCookies: env.BP_SECURE_COOKIES === "1",
   seedDemo: env.BP_SEED_DEMO !== "0",
   timezone: "Asia/Baghdad",
+  ccpSpecId: env.BP_CCP_SPEC_ID ?? "",
   shiftPilotLine: env.BP_SHIFT_PILOT_LINE_ID ?? "",
   currency: "IQD",
   erp: {

@@ -5,7 +5,7 @@ import {configureFactorySources,statusFor} from "./source-files";
 
 const id = z.string().min(1).max(120);
 const fact = z.object({id, batch:id, owner:id, dueAt:z.string().nullable()});
-const facts = z.object({holds:z.array(fact).max(1000), failures:z.array(fact).max(1000), orders:z.array(fact).max(1000)});
+const facts = z.object({ccp:z.array(fact).max(1000).default([]),holds:z.array(fact).max(1000), failures:z.array(fact).max(1000), orders:z.array(fact).max(1000)});
 export const shiftRequest = z.discriminatedUnion("action",[
   z.object({action:z.literal("review"),line:id,facts}),
   z.object({action:z.literal("sign"),line:id, actor:id, shift:id, note:z.string().trim().max(2000),facts,
@@ -41,6 +41,7 @@ export function shiftBoard(facts: Facts) {
     reason:source.lastRejection?.reason ?? null,
   }] : []);
   return [
+    ...facts.ccp.map(row => ({id:`ccp:${row.id}`,kind:row.id.startsWith("missing:")?"ccp_missing":"ccp",subject:row.batch,owner:row.owner,dueAt:row.dueAt})),
     ...facts.holds.map(row => ({id:`hold:${row.id}`,kind:"hold",subject:row.batch,owner:row.owner,dueAt:row.dueAt})),
     ...facts.failures.map(row => ({id:`quality:${row.id}`,kind:"quality",subject:row.batch,owner:row.owner,dueAt:row.dueAt})),
     ...alerts,

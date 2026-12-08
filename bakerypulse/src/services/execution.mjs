@@ -458,6 +458,7 @@ export function recordReprocess(db, {fromBatchId, toBatchId, qty, user, requestI
   if (!target) throw notFound("الدفعة المستقبلة غير موجودة.");
   if (target.id === source.id) throw bad("لا يمكن إعادة معالجة الدفعة إلى نفسها.");
   assertLineScope(db, user, source.line_id, {siteId: source.line_site});
+  assertLineScope(db, user, target.line_id, {siteId:target.site_id});
   const amount = number(qty, "الكمية المعاد تشغيلها", {min: 0.0001});
   const totals = outputTotals(db, source.id);
   const used = Number(one(db, "SELECT COALESCE(SUM(qty),0) AS qty FROM reprocessing_links WHERE from_batch_id=?", source.id)?.qty ?? 0);

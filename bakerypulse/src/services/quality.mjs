@@ -40,16 +40,23 @@ export function recordCheck(db, {batchId, stageId, specId, parameter, value, uni
   if (!["pass", "fail"].includes(verdict)) throw bad("نتيجة الفحص يجب أن تكون pass أو fail.");
   const checked = checkedAt ? new Date(checkedAt).toISOString() : nowIso();
   const id = randomUUID();
-  insert(db, "quality_checks", {
-    id, batch_id: batchId, stage_id: stageId ?? spec?.stage_id ?? null, spec_id: specId ?? null,
-    parameter: spec?.parameter ?? text(parameter, "اسم الفحص", {max: 120}),
-    value: measured, unit: spec?.unit ?? text(unit ?? "", "وحدة الفحص", {max: 20}),
-    result: verdict, checked_at: checked, checked_by: user.id, evidence_ref: evidenceRef ?? null,
-    note: note ?? null, client_event_id: clientEventId ?? null,
-  });
-  audit(db, {user, action: "quality.check", entity: "batch", entityId: batchId,
-    detail: {parameter: spec?.parameter ?? parameter, value: measured, unit: spec?.unit ?? unit,
-      result: verdict, evidence: evidenceRef ?? null, specId: specId ?? null}, requestId});
+  db.exec("SAVEPOINT quality_check");
+  try {
+    insert(db, "quality_checks", {
+      id, batch_id: batchId, stage_id: stageId ?? spec?.stage_id ?? null, spec_id: specId ?? null,
+      parameter: spec?.parameter ?? text(parameter, "اسم الفحص", {max: 120}),
+      value: measured, unit: spec?.unit ?? text(unit ?? "", "وحدة الفحص", {max: 20}),
+      result: verdict, checked_at: checked, checked_by: user.id, evidence_ref: evidenceRef ?? null,
+      note: note ?? null, client_event_id: clientEventId ?? null,
+    });
+    audit(db, {user, action: "quality.check", entity: "batch", entityId: batchId,
+      detail: {parameter: spec?.parameter ?? parameter, value: measured, unit: spec?.unit ?? unit,
+        result: verdict, evidence: evidenceRef ?? null, specId: specId ?? null}, requestId});
+    db.exec("RELEASE quality_check");
+  } catch (error) {
+    db.exec("ROLLBACK TO quality_check; RELEASE quality_check");
+    throw error;
+  }
   return one(db, "SELECT * FROM quality_checks WHERE id=?", id);
 }
 
@@ -110,7 +117,10 @@ export function qualityDashboard(db, user) {
   const failed = count(db, `SELECT COUNT(*) AS n FROM quality_checks q JOIN batches b ON b.id=q.batch_id
     ${where ? where + " AND" : "WHERE"} q.result='fail'`, ...params);
   const heldQty = holds.reduce((sum, hold) => sum + Number(hold.qty), 0);
-  return {holds, checks, failedChecks: failed, heldQty};
+  const ccp = many(db,`SELECT c.id,b.code AS batch_code,p.code AS plan_code,p.parameter,c.value,c.unit,c.verdict,c.measured_at,c.verified_at
+    FROM ccp_checks c JOIN ccp_plans p ON p.id=c.plan_id JOIN batches b ON b.id=c.batch_id
+    ${where ? where + " AND" : "WHERE"} (c.verdict='fail' OR c.verified_at IS NULL) ORDER BY c.measured_at DESC LIMIT 50`, ...params);
+  return {holds, checks, ccp, failedChecks: failed, heldQty};
 }
 
 export function openRecall(db, {code, title, batchIds, user, requestId}) {
