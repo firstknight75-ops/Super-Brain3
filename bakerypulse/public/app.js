@@ -664,8 +664,17 @@ function splitBatchModal(batch) {
 
 async function mergeBatchModal(batch) {
   const batches = await api("/api/batches");
+  // Keep the server as the final authority: only show prepared batches that
+  // match every merge key the server checks (work order, line, shift, recipe
+  // version). The list endpoint exposes those keys as ids (and sometimes as
+  // codes), so compare ids first and fall back to codes when an id is absent.
+  const sameMergeKey = (row, key, fallback) =>
+    (row?.[key] ?? row?.[fallback]) === (batch?.[key] ?? batch?.[fallback]);
   const candidates = batches.filter(row => row.id !== batch.id && row.status === "prepared"
-    && row.work_order_code === batch.work_order_code);
+    && sameMergeKey(row, "work_order_id", "work_order_code")
+    && sameMergeKey(row, "line_id", "line_code")
+    && sameMergeKey(row, "shift_id", "shift_code")
+    && sameMergeKey(row, "recipe_version_id", "recipe_version"));
   if (!candidates.length) {
     toast("لا توجد دفعات مجهزة أخرى على نفس أمر التصنيع لدمجها.", "warn");
     return;
