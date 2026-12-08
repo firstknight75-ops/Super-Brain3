@@ -72,3 +72,37 @@ node --env-file=.env examples/client.mjs cycle
 - شغّل `npm test` بعد تثبيت Python ومتطلباته. للنسخ والاستعادة، استخدم
   `node scripts/commercial-backup.mjs backup /absolute/backup-directory` بعد تحديد
   مساري القاعدتين الحيّتين وإيقاف الكتابة، ثم `verify` و`restore` إلى مسار جديد.
+
+## ملفات ERP للمصنع بوضع القراءة فقط
+
+يدير Super Brain قائمة الاستحقاقات والتحقق وحفظ إصدارات ملفات ERP. يرفع المخوّل ملفات
+JSON من قسم «اكتمال مصادر ERP» في شاشة الاستيراد في BakeryPulse. يستخدم جسر BakeryPulse
+حساب `ingest` بصلاحية `sources_admin`، ويسجل هوية الرافع في سجل BakeryPulse.
+
+- اضبط `SUPER_BRAIN_FACTORY_EXPECTATIONS` كمصفوفة JSON. لكل مصدر وفترة موعد بفرق
+  التوقيت، ومسؤول، واسم حقل المفتاح، وقائمة الحقول الضرورية، والمفاتيح المتوقعة من
+  سجل تحكم مستقل. تُعرّف الاستحقاقات صراحةً ويعاد تشغيل Super Brain بعد تحديثها.
+- اضبط `SUPER_BRAIN_FACTORY_INBOX` إلى مجلد قراءة على مضيف Super Brain. ينشر
+  المصدّر الملف باسم `source.period.json` بنقل ذري بعد إغلاقه. يفحص Super Brain
+  المجلد عند البدء ثم كل دقيقة، ولا يكتب فيه. الرفع من الشاشة متاح بلا مجلد.
+- يشترط الإصدار الأول ملف JSON بترميز UTF-8 لا يتجاوز 256 كيلوبايت و5000 صف.
+  التصحيح يقدم ملف الفترة كاملاً. تُحفظ الإصدارات المختلفة، وتكرار إصدار محفوظ
+  يعيد حالة أحدث نسخة دون تغييرها.
+
+مثال على استحقاق وملف `production.2026-12-08.json`:
+
+```sh
+export SUPER_BRAIN_FACTORY_EXPECTATIONS='[{"source":"production","period":"2026-12-08","dueAt":"2026-12-08T18:00:00+03:00","owner":"التخطيط","keyField":"order","requiredFields":["quantity"],"expectedKeys":["WO-1","WO-2"]}]'
+export SUPER_BRAIN_FACTORY_INBOX=/srv/erp-export
+```
+
+```json
+{"source":"production","period":"2026-12-08","rows":[{"order":"WO-1","quantity":0},{"order":"WO-2","quantity":42}]}
+```
+
+`GET /api/v1/factory-data` يعرض حالة كل استحقاق والمفاتيح المفقودة والصفوف
+غير الصالحة. `POST` يستقبل `{source,period,content}` حيث `content` نص الملف.
+معرف التنبيه ثابت للمصدر والفترة، وتزول حالة التنبيه عند اكتمال التصحيح.
+الملفات تحفظ في سجل مراجعة مستقل في قاعدة Super Brain. ربط البيانات المتحققة
+بأوامر الإنتاج والمطابقة المالية وبرج الوردية يحتاج خرائط تصدير المصنع ويأتي
+في الدفعة التالية. محاكي إرسال ERP متاح في العرض التجريبي فقط.

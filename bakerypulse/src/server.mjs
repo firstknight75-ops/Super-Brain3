@@ -21,7 +21,7 @@ import {latestCost, verifyCost} from "./lib/costing.mjs";
 import {reconciliation, listSubmissions, retrySubmission, submitActual, syncHold, erpAdapter} from "./services/erp.mjs";
 import {IMPORT_KINDS, prepare, commit, importHistory} from "./services/importer.mjs";
 import {runManufacturingScenario, detectBatchDeviations, flushOutbox, getCase, health as brainHealth, impactPreview,
-  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail} from "./services/brain.mjs";
+  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail, factoryData} from "./services/brain.mjs";
 import {scenarioFacts, storeScenarioRow} from "./services/scenarios.mjs";
 import {strategyView, createObjective, createKeyResult, createInitiative, setAttribution, decisionTrace} from "./services/strategy.mjs";
 import {kpis, byLine, pulse, costSummary, profitability, dashboardFilters} from "./services/analytics.mjs";
@@ -78,7 +78,7 @@ function routes() {
     importKinds: Object.fromEntries(Object.entries(IMPORT_KINDS).map(([key, value]) => [key,
       {label: value.label, hint: value.hint, fields: value.fields}])),
     integration: {
-      erp: {adapter: erpAdapter().name, baseUrlConfigured: Boolean(config.erp.baseUrl)},
+      erp: {adapter: erpAdapter().name, baseUrlConfigured: false},
       superBrain: brainConfigured(),
       seeded: getMeta(db, "seeded") === "1",
     },
@@ -175,8 +175,8 @@ function routes() {
   r("POST", "/api/batches/:id/holds", "quality.hold", async ({db, params, body, user, requestId}) => {
     const hold = placeHold(db, {batchId: params.id, qty: body.qty, reasonCode: body.reasonCode,
       note: body.note, user, requestId});
-    let erp;
-    try { erp = await syncHold(db, {batchId: params.id, holdId: hold.id, action: "hold", user, requestId}); }
+    let erp = {status:"read_only"};
+    try { if (erpAdapter().name === "mock") erp = await syncHold(db, {batchId: params.id, holdId: hold.id, action: "hold", user, requestId}); }
     catch (error) { erp = {status: "pending_send", error: error.message}; }
     return {...hold, erp};
   });
@@ -187,8 +187,8 @@ function routes() {
     const released = releaseHold(db, {holdId: params.id, note: body.note, evidence: body.evidence,
       approveConflict: body.approveConflict, user, requestId});
     const cost = writeCost(db, hold.batch_id, user, {reason: body.note});
-    let erp;
-    try { erp = await syncHold(db, {batchId: hold.batch_id, holdId: hold.id, action: "release", user, requestId}); }
+    let erp = {status:"read_only"};
+    try { if (erpAdapter().name === "mock") erp = await syncHold(db, {batchId: hold.batch_id, holdId: hold.id, action: "release", user, requestId}); }
     catch (error) { erp = {status: "pending_send", error: error.message}; }
     return {...released, erp, cost: {status: cost.status, costPerCarton: cost.costPerCarton}};
   });
@@ -227,6 +227,14 @@ function routes() {
   r("GET", "/api/costing/profitability", "cost.read", ({db, query}) =>
     profitability(db, {from: query.from, to: query.to}));
 
+  r("GET", "/api/factory-data", "import.data", () => factoryData());
+  r("POST", "/api/factory-data", "import.data", async ({body, db, user, requestId}) => {
+    const result = await factoryData(body);
+    audit(db, {user, action:"factory.source.upload", entity:"factory_source",
+      entityId:result.expectation.alertId ?? JSON.stringify([result.expectation.source,result.expectation.period]),
+      detail:{revision:result.expectation.revision,duplicate:result.duplicate},requestId});
+    return result;
+  });
   r("GET", "/api/erp/submissions", "cost.read", ({db, query}) =>
     listSubmissions(db, {status: query.status, batchId: query.batchId}));
   r("POST", "/api/erp/submissions", "erp.submit", ({db, body, user, requestId}) =>
@@ -323,7 +331,7 @@ function routes() {
   r("GET", "/api/integration/status", "sync.read", async ({db}) => {
     const brain = await brainHealth();
     return {
-      erp: {adapter: erpAdapter().name, baseUrlConfigured: Boolean(config.erp.baseUrl)},
+      erp: {adapter: erpAdapter().name, baseUrlConfigured: false},
       superBrain: {...brainConfigured(), health: brain},
       outbox: {
         pending: count(db, "SELECT COUNT(*) AS n FROM sb_outbox WHERE status='pending'"),

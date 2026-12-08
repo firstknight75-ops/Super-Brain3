@@ -340,12 +340,13 @@ export async function renderMaintenance(target, ctx) {
 
 /* =============================== costing =============================== */
 export async function renderCosting(target, ctx) {
+  const simulateERP = store.bootstrap.integration.erp.adapter === "mock";
   const [cost, profit, submissions, recon] = await Promise.all([
     api("/api/costing"), api("/api/costing/profitability"), api("/api/erp/submissions"), api("/api/erp/reconciliation"),
   ]);
   target.innerHTML = `
-    ${pageHeader("التكلفة والمطابقة المالية", "تكلفة الدفعة والكرتونة، تفسير الفروق، الربحية، وإرسال الفعلي المعتمد إلى ERP",
-      can("erp.submit") ? `<button class="btn primary" id="send-erp">إرسال فعلي</button>` : "")}
+    ${pageHeader("التكلفة والمطابقة المالية", "تكلفة الدفعة والكرتونة وتفسير الفروق والربحية",
+      simulateERP && can("erp.submit") ? `<button class="btn primary" id="send-erp">إرسال فعلي</button>` : "")}
     <div class="kpis" style="margin-bottom:14px">
       <div class="kpi brand"><div class="label">إجمالي التكلفة</div><div class="value">${money(cost.totals.total)}</div>
         <div class="hint">${integer(cost.totals.cartons)} كرتونة مطابقة</div></div>
@@ -364,7 +365,7 @@ export async function renderCosting(target, ctx) {
               <td class="numeric">${decimal(row.cartons)}</td><td class="numeric">${money(row.total_cost)}</td>
               <td class="numeric">${money(row.standard_total)}</td><td class="numeric">${signed(row.variance_total)}</td>
               <td class="numeric">${row.cost_per_carton ? money(row.cost_per_carton) : "—"}</td>
-              <td>${row.cost_status !== "pending_approval" && can("erp.submit") ? `<button class="btn sm" data-send="${row.id}">ERP</button>` : ""}</td>
+              <td>${row.cost_status !== "pending_approval" && simulateERP && can("erp.submit") ? `<button class="btn sm" data-send="${row.id}">ERP</button>` : ""}</td>
             </tr>`).join("")}</tbody></table></div>
         </div>
         <div class="card"><div class="card-title"><h2>تفسير الفروق</h2></div>
@@ -392,7 +393,7 @@ export async function renderCosting(target, ctx) {
             <tbody>${submissions.slice(0, 12).map(row => `<tr><td class="mono small">${esc(row.batch_code ?? row.ref_key)}</td>
               <td>${badge(row.status)}${row.last_error ? `<div class="tiny muted">${esc(row.last_error)}</div>` : ""}</td>
               <td class="numeric">${row.attempts}</td>
-              <td>${["rejected", "pending_send"].includes(row.status) && can("erp.retry") ? `<button class="btn sm" data-retry="${row.id}">إعادة</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+              <td>${["rejected", "pending_send"].includes(row.status) && simulateERP && can("erp.retry") ? `<button class="btn sm" data-retry="${row.id}">إعادة</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
             : empty("لا إرسالات بعد.")}
           <div class="hintbox" style="margin-top:8px">الفعلي المعتمد فقط يُرسل. المفتاح الفريد يمنع إنشاء الحركة نفسها مرتين، والتصحيح بعد الإقفال يفتح تسوية مالية.</div>
         </div>
@@ -858,6 +859,7 @@ export async function renderImport(target, ctx) {
   target.innerHTML = `
     ${pageHeader("استيراد بيانات ERP", "CSV أو Excel مُصدَّر: معاينة، ربط أعمدة، أخطاء لكل صف، ومجاميع مطابقة",
       `<button class="btn" id="download-samples">ملفات العينة</button>`)}
+    <section class="card" id="factory-data"></section>
     <div class="grid side">
       <div class="stack">
         <div class="card">
@@ -888,6 +890,7 @@ export async function renderImport(target, ctx) {
       </div>
     </div>`;
   drawPreview(kinds[state.kind], state, ctx);
+  void renderFactorySources(document.getElementById("factory-data"));
 
   document.getElementById("kind")?.addEventListener("change", event => {
     state.kind = event.target.value; state.preview = null; state.csvText = ""; ctx.refresh();
@@ -924,6 +927,38 @@ export async function renderImport(target, ctx) {
       state.preview = null; ctx.refresh();
     } catch (error) { toast(error.message, "error"); }
   });
+}
+
+async function renderFactorySources(panel) {
+  const labels = {missing:"ملف متأخر", incomplete:"بيانات ناقصة", complete:"مكتمل", awaiting:"بانتظار الموعد"};
+  try {
+    const {expectations} = await api("/api/factory-data");
+    panel.innerHTML = `<h2>اكتمال مصادر ERP</h2>${expectations.length ? expectations.map((entry,index) =>
+      `<div class="split-list"><div><strong>${esc(entry.source)} · ${esc(entry.period)}</strong>
+        <div>المسؤول ${esc(entry.owner)} · الاستحقاق ${esc(at(entry.dueAt))}</div>
+        <div>${labels[entry.state]} · مفاتيح مفقودة ${entry.missingKeys.length} · صفوف غير صالحة ${entry.invalidRows.length}</div>
+        ${entry.missingKeys.length ? `<details><summary>المفاتيح المفقودة</summary>${esc(entry.missingKeys.join("، "))}</details>` : ""}
+        ${entry.invalidRows.length ? `<div>أرقام الصفوف ${esc(entry.invalidRows.join("، "))}</div>` : ""}</div>
+        <label class="field">رفع ملف JSON<input type="file" accept=".json" data-factory-source="${index}"></label></div>`).join("")
+      : '<p>لم تُجدول مصادر بعد.</p>'}`;
+    panel.querySelectorAll("[data-factory-source]").forEach(input => input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const {source,period} = expectations[Number(input.dataset.factorySource)];
+      input.disabled = true;
+      try {
+        if (file.size > 256 * 1024) throw new Error("حجم الملف يتجاوز 256 كيلوبايت.");
+        await api("/api/factory-data",{method:"POST",body:{source,period,content:await file.text()}});
+        await renderFactorySources(panel);
+      } catch (error) {
+        toast(error.message,"error");
+        input.value = "";
+        input.disabled = false;
+      }
+    }));
+  } catch (error) {
+    panel.textContent = error.message;
+  }
 }
 
 function drawPreview(template, state, ctx) {

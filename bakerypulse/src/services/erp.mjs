@@ -35,30 +35,17 @@ const mockAdapter = {
   },
 };
 
-const httpAdapter = {
-  name: "http",
-  async submit({refKey, payload}) {
-    if (!config.erp.baseUrl) throw new HttpError(503, "ERP_NOT_CONFIGURED", "ERP_BASE_URL غير مضبوط لمحوّل http.");
-    const response = await fetch(`${config.erp.baseUrl.replace(/\/+$/, "")}/api/v1/production/actual`, {
-      method: "POST",
-      headers: {"content-type": "application/json", "x-client-id": config.erp.clientId,
-        "x-api-key": config.erp.apiKey, "idempotency-key": refKey},
-      body: json({refKey, operation: "actual_production", payload}),
-      signal: AbortSignal.timeout(config.erp.timeoutMs),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok && response.status !== 200) {
-      return {status: "pending_send", errorCode: `ERP-HTTP-${response.status}`,
-        error: body.error ?? "تعذّر الوصول إلى ERP؛ ستبقى الحركة بانتظار الإرسال."};
-    }
-    return body.status === "accepted"
-      ? {status: "accepted", documentRef: body.documentRef}
-      : {status: "rejected", errorCode: body.code ?? "ERP-REJECT", error: body.error ?? "رفض ERP الحركة."};
-  },
+const readOnlyAdapter = {
+  name: "read-only",
+  async submit() { throw new HttpError(409, "ERP_READ_ONLY", "ربط ERP للقراءة فقط."); },
 };
 
 export function erpAdapter() {
-  return config.erp.adapter === "http" ? httpAdapter : mockAdapter;
+  return config.erp.adapter === "mock" ? mockAdapter : readOnlyAdapter;
+}
+
+function requireSimulation() {
+  if (erpAdapter() !== mockAdapter) throw new HttpError(409, "ERP_READ_ONLY", "ربط ERP للقراءة فقط.");
 }
 
 export function buildActualPayload(db, batchId) {
@@ -86,6 +73,7 @@ export function buildActualPayload(db, batchId) {
 }
 
 export async function submitActual(db, {batchId, user, note, requestId}) {
+  requireSimulation();
   const batch = one(db, "SELECT * FROM batches WHERE id=?", batchId);
   if (!batch) throw notFound("الدفعة غير موجودة.");
   if (batch.status !== "closed") throw conflict("أرسل الفعلي بعد الإقفال التشغيلي فقط.");
@@ -131,6 +119,7 @@ async function awaitSubmit({refKey, payload}) {
 }
 
 export async function retrySubmission(db, {id, user, note, requestId}) {
+  requireSimulation();
   const row = one(db, "SELECT * FROM erp_submissions WHERE id=?", id);
   if (!row) throw notFound("الإرسال غير موجود.");
   if (row.status === "accepted") throw conflict("الحركة مقبولة مسبقًا؛ لا تُعاد.");
@@ -146,6 +135,7 @@ export async function retrySubmission(db, {id, user, note, requestId}) {
 }
 
 export async function syncHold(db, {batchId, holdId, action, user, requestId}) {
+  requireSimulation();
   const hold = one(db, "SELECT * FROM batch_holds WHERE id=?", holdId);
   if (!hold) throw notFound("الحجز غير موجود.");
   const batch = one(db, "SELECT code FROM batches WHERE id=?", batchId);

@@ -72,6 +72,12 @@ async function accountSession(key) {
   return cookie;
 }
 
+export async function factoryData(body) {
+  const session = await accountSession("ingest");
+  const {data} = await call("factory-data", {session, ...(body ? {method:"POST",body} : {})});
+  return data;
+}
+
 async function sessionFor(user) {
   const key = config.brain.roleMap[user.role] ?? "approve";
   return accountSession(key);

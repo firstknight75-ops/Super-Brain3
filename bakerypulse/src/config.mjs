@@ -23,11 +23,7 @@ export const config = {
   timezone: "Asia/Baghdad",
   currency: "IQD",
   erp: {
-    adapter: env.ERP_ADAPTER ?? "mock",
-    baseUrl: env.ERP_BASE_URL ?? "",
-    apiKey: env.ERP_API_KEY ?? "",
-    clientId: env.ERP_CLIENT_ID ?? "bakerypulse",
-    timeoutMs: Number(env.ERP_TIMEOUT_MS ?? 8000),
+    adapter: env.ERP_ADAPTER ?? (env.BP_SEED_DEMO === "0" ? "read-only" : "mock"),
   },
   brain: {
     url: (env.SUPER_BRAIN_URL ?? "http://127.0.0.1:7070").replace(/\/+$/, ""),
@@ -47,7 +43,6 @@ export const config = {
 
 export function assertProductionConfig() {
   const problems = [];
-  if (config.erp.adapter === "http" && !config.erp.baseUrl) problems.push("ERP_BASE_URL مطلوب لمحوّل http.");
   if (config.brain.url && !config.brain.clientKey) problems.push("SUPER_BRAIN_CLIENT_KEY مطلوب لاتصال Super Brain.");
   return problems;
 }
