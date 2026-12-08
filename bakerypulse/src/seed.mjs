@@ -181,7 +181,7 @@ export function seed(db, {force = false} = {}) {
   for (const [product, parameter, min, max, unit] of specs) {
     insert(db, "quality_specs", {id: randomUUID(), item_id: itemIds[product], stage_id: null, parameter,
       min_value: min, max_value: max, unit, version: 1, approved_at: `${addDays(t, -200)}T08:00:00.000Z`,
-      approved_by: "الجودة", sample_plan: "عينة كل 30 دقيقة (5 وحدات)"});
+      approved_by: "الجودة", sample_plan: "عينة كل ٣٠ دقيقة (٥ وحدات)"});
   }
 
   // خطط CCP اصطناعية معلنة لبيانات العرض؛ الحدود والتواتر تُعتمد من خطة HACCP للمصنع قبل التشغيل.

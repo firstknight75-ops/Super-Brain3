@@ -23,6 +23,16 @@ function submit(selector) {
   form.dispatchEvent(new globalThis.window.Event("submit", {bubbles: true, cancelable: true}));
 }
 
+// Reject Latin digits in visible screen text, except inside identifiers and dates.
+function assertArabicDigitsOnly(text, label) {
+  const stripped = String(text || "")
+    .replace(/\d{4}-\d{2}-\d{2}/g, "")
+    .replace(/\d{2}\/\d{2}\/\d{4}/g, "")
+    .replace(/[A-Za-z][A-Za-z0-9-]*\d[A-Za-z0-9-]*/g, "");
+  const latin = stripped.match(/[0-9]/g);
+  assert.equal(latin, null, `${label}: أرقام لاتينية خارج المعرّفات والتواريخ: ${latin ? latin.join("") : ""}`);
+}
+
 test("شاشات الجدولة والربحية وSPC والدفعة الذهبية وتنبؤ الصيانة تعمل بالعربية RTL", async t => {
   const ctx = await startTestServer("insights-ui");
   t.after(async () => { await ctx.close(); });
@@ -75,6 +85,7 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
   window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   await waitFor(() => document.getElementById("schedule-days")?.value === "3" && location.hash.includes("days=3"),
     "تغيير أفق الجدولة لم يُطبق");
+  assertArabicDigitsOnly(document.querySelector("main")?.textContent, "الجدولة");
 
   // Profitability: render the three-way view and apply a date filter.
   await navigate("profitability", "#profit-from", "شاشة الربحية لم تُرسم");
@@ -85,6 +96,7 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
   document.getElementById("profit-apply").click();
   window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   await waitFor(() => location.hash.includes("profitability?from="), "تطبيق مدى الربحية لم يُحدّث المسار");
+  assertArabicDigitsOnly(document.querySelector("main")?.textContent, "الربحية");
 
   // SPC: chart renders and a new sample is recorded through the modal.
   await navigate("spc", "#spc-sample", "شاشة SPC لم تُرسم");
@@ -111,6 +123,7 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
     "عينة SPC لم تُحفظ");
   await waitFor(() => document.getElementById("toast-root").textContent.includes("سُجلت عينة SPC"),
     "تأكيد حفظ عينة SPC");
+  assertArabicDigitsOnly(document.querySelector("main")?.textContent, "SPC");
 
   // Golden batch: view the seeded reference and switch to an item without one.
   await navigate("golden", "#golden-item", "شاشة الدفعة الذهبية لم تُرسم");
@@ -123,6 +136,7 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
   window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   await waitFor(() => document.body.textContent.includes("لا دفعة ذهبية معتمدة"),
     "اختيار صنف بلا دفعة ذهبية لم يُطبق");
+  assertArabicDigitsOnly(document.querySelector("main")?.textContent, "الدفعة الذهبية");
 
   // Predictive maintenance: ranking renders and the window filter changes.
   await navigate("forecast", "#forecast-days", "شاشة تنبؤ الصيانة لم تُرسم");
@@ -141,6 +155,7 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
   window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   await waitFor(() => document.getElementById("forecast-days")?.value === "30" && location.hash.includes("days=30"),
     "تغيير نافذة التنبؤ لم يُطبق");
+  assertArabicDigitsOnly(document.querySelector("main")?.textContent, "تنبؤ الصيانة");
 
   window.close();
 });
