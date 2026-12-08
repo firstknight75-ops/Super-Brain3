@@ -191,8 +191,10 @@ export function seed(db, {force = false} = {}) {
     ["CCP-METAL-CRO", "CRO-BUT", "كشف المعادن", "mm", 0, 0.8, 0, 120, 45],
   ];
   const ccpPlanIds = {};
+  const ccpPlanUnits = {};
   for (const [code, product, parameter, unit, min, max, target, frequency, escalation] of ccpPlans) {
     ccpPlanIds[code] = randomUUID();
+    ccpPlanUnits[code] = unit;
     insert(db, "ccp_plans", {id: ccpPlanIds[code], code, item_id: itemIds[product], stage_id: null,
       hazard: "خطر أحيائي/فيزيائي", parameter, unit, min_value: min, max_value: max, target_value: target,
       frequency_minutes: frequency, escalation_minutes: escalation, hold_scope: "batch", plan_version: 1,
@@ -393,7 +395,7 @@ export function seed(db, {force = false} = {}) {
 
   const qualityUser = one(db, "SELECT id FROM users WHERE username='quality.lead'").id;
   const ccpCheck = (batchId, plan, value, at, reference) => insert(db, "ccp_checks", {
-    id: randomUUID(), plan_id: ccpPlanIds[plan], batch_id: batchId, value, unit: "\u00b0C",
+    id: randomUUID(), plan_id: ccpPlanIds[plan], batch_id: batchId, value, unit: ccpPlanUnits[plan],
     measured_at: at, recorded_at: at, recorded_by: qualityUser, device_ref: "DEMO-DEVICE",
     evidence_ref: reference, verdict: "pass"});
   ccpCheck(b1.id, "CCP-BAKE-BISC", 172, isoAt(yesterday, 540), "CCP-BISC-01");

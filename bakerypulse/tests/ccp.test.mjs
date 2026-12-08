@@ -9,6 +9,9 @@ test("CCP monitors approved limits, catches late/missing checks, holds on failur
     const batch = ctx.db.prepare(`SELECT b.*, wo.item_id FROM batches b
       JOIN work_orders wo ON wo.id=b.work_order_id WHERE b.status='running' LIMIT 1`).get();
     assert.ok(batch, "دفعة قيد التشغيل في البذرة");
+    const seededUnitGaps = ctx.db.prepare(`SELECT COUNT(*) AS n FROM ccp_checks c
+      JOIN ccp_plans p ON p.id=c.plan_id WHERE c.unit IS NULL OR c.unit<>p.unit`).get().n;
+    assert.equal(seededUnitGaps,0,"كل فحص محفوظ يحمل وحدة خطته");
     const startedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
     ctx.db.prepare("UPDATE batches SET started_at=? WHERE id=?").run(startedAt, batch.id);
     // Isolate the test plan from the seeded HACCP demo plans.
@@ -44,6 +47,7 @@ test("CCP monitors approved limits, catches late/missing checks, holds on failur
       evidenceRef: "CCP-PHOTO-1", clientEventId: "ccp-late-1"});
     assert.equal(late.status, 200, JSON.stringify(late.data));
     assert.equal(late.data.verdict, "pass");
+    assert.equal(late.data.check.unit, "°C", "وحدة الفحص من خطة CCP");
     assert.equal(late.data.late, true, "فحص وصل متأخرًا يُعلَّم");
     assert.equal((await plan()).state, "escalated", "الفحص المتأخر يتجاوز زمن التصعيد");
     assert.ok((await plan()).minutesLate >= 1);
@@ -60,6 +64,9 @@ test("CCP monitors approved limits, catches late/missing checks, holds on failur
 
     const failing = await check({planId, value: 100, evidenceRef: "CCP-FAIL-1"});
     assert.equal(failing.data.verdict, "fail");
+    assert.equal(failing.data.check.unit, "°C");
+    assert.equal(ctx.db.prepare("SELECT unit FROM ccp_checks WHERE id=?").get(failing.data.check.id).unit, "°C",
+      "الوحدة محفوظة في صف الفحص لا فارغة");
     assert.ok(failing.data.holdId, "تجاوز الحد يحجز الدفعة تلقائيًا");
     const failed = await plan();
     assert.equal(failed.state, "failed");

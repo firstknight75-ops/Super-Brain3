@@ -100,8 +100,8 @@ export function recordCcpCheck(db, {batchId, planId, value, measuredAt, deviceRe
   const late = Date.parse(recorded) - Date.parse(measuredIso) > Number(plan.frequency_minutes) * 60_000;
   const id = randomUUID();
   insert(db, "ccp_checks", {
-    id, plan_id: plan.id, batch_id: batchId, value: measured, measured_at: measuredIso,
-    recorded_at: recorded, recorded_by: user.id, device_ref: deviceRef ?? null,
+    id, plan_id: plan.id, batch_id: batchId, value: measured, unit: plan.unit,
+    measured_at: measuredIso, recorded_at: recorded, recorded_by: user.id, device_ref: deviceRef ?? null,
     evidence_ref: evidenceRef ?? null, verdict, client_event_id: clientEventId ?? null,
   });
   let holdId = null;

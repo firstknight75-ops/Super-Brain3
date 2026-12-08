@@ -24,6 +24,23 @@ test("scan resolves batches, lots and cartons within line scope; cartons carry u
     assert.equal(replay.data.carton.code, packed.data.carton.code);
     assert.equal(replay.data.carton.qty, 120, "إعادة الإرسال لا تغيّر الكمية");
 
+    const good = Number(ctx.db.prepare(`SELECT COALESCE(SUM(qty),0) AS qty FROM batch_outputs
+      WHERE batch_id=? AND kind='good'`).get(batch.id).qty);
+    assert.ok(good > 120);
+    const exceeded = await ctx.api(`/api/batches/${batch.id}/cartons`, {method: "POST", cookie: operator.cookie,
+      body: {qty: good - 120 + 1, clientEventId: "carton-over"}});
+    assert.equal(exceeded.status, 409, "مجموع الكرتونات لا يتجاوز الإنتاج المطابق");
+    assert.match(exceeded.data.error, /يتجاوز الإنتاج المطابق/);
+    assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM cartons WHERE batch_id=?").get(batch.id).n, 1,
+      "الكرتونة الزائدة لم تُنشأ");
+    const filled = await ctx.api(`/api/batches/${batch.id}/cartons`, {method: "POST", cookie: operator.cookie,
+      body: {qty: good - 120, clientEventId: "carton-fill"}});
+    assert.equal(filled.status, 200, JSON.stringify(filled.data));
+    const overflow = await ctx.api(`/api/batches/${batch.id}/cartons`, {method: "POST", cookie: operator.cookie,
+      body: {qty: 1, clientEventId: "carton-overflow"}});
+    assert.equal(overflow.status, 409, "لا كرتونة بعد استهلاك كامل الإنتاج المطابق");
+    assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM cartons WHERE batch_id=?").get(batch.id).n, 2);
+
     const scanCarton = await ctx.api(`/api/scan?code=${packed.data.carton.code}`, {cookie: operator.cookie});
     assert.equal(scanCarton.status, 200);
     assert.equal(scanCarton.data.type, "carton");

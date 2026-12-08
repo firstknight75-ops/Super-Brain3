@@ -3,6 +3,7 @@ import {insert, many, one} from "../db.mjs";
 import {nowIso} from "../lib/time.mjs";
 import {bad, conflict, notFound, number, text} from "../lib/errors.mjs";
 import {assertLineScope, audit} from "../lib/auth.mjs";
+import {outputTotals} from "./execution.mjs";
 
 function scopedBatch(db, batchId, user) {
   const batch = one(db, `SELECT b.*, l.site_id AS line_site, i.uom AS item_uom
@@ -66,6 +67,11 @@ export function createCarton(db, {batchId, qty, clientEventId, user, requestId})
     }
   }
   const amount = number(qty, "كمية الكرتونة", {min: 0.0001});
+  // Cartons can only cover matched good output, never reserved, waste or rework.
+  const good = Number(outputTotals(db, batchId).good ?? 0);
+  const packed = Number(one(db, "SELECT COALESCE(SUM(qty),0) AS qty FROM cartons WHERE batch_id=?", batchId)?.qty ?? 0);
+  if (packed + amount > good + 0.0001)
+    throw conflict(`مجموع الكرتونات (${packed + amount}) يتجاوز الإنتاج المطابق المتاح (${good}).`);
   const sequence = Number(one(db, "SELECT COUNT(*) AS n FROM cartons WHERE batch_id=?", batchId)?.n ?? 0) + 1;
   const code = `CTN-${batch.code}-${String(sequence).padStart(4, "0")}`;
   const id = randomUUID();
