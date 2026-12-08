@@ -63,39 +63,62 @@ function saveQueue(events) {
   window.dispatchEvent(new CustomEvent("bp:queue-changed", {detail: {count: events.length}}));
 }
 
+export function offlineEvents() {
+  return store.user ? queuedEvents().filter(event => event.actor === store.user.id) : [];
+}
+
 export function offlineCount() {
-  return queuedEvents().length;
+  return offlineEvents().length;
 }
 
 /** Record a floor event through the idempotent device-events endpoint. */
 const unavailable = error => error.code === "NETWORK" || [502, 503, 504].includes(error.status);
 
 export async function submitEvent(kind, payload, occurredAt = new Date().toISOString()) {
-  const event = {clientEventId: crypto.randomUUID(), kind, payload, occurredAt};
-  try {
-    return await api("/api/sync/events", {method: "POST", body: {deviceId: deviceId(), events: [event]}, timeoutMs: 6000});
-  } catch (error) {
-    if (!unavailable(error)) throw error;
-    const events = queuedEvents();
-    events.push(event);
-    saveQueue(events);
-    return {queued: true, accepted: 0, duplicates: 0, rejected: 0, errors: []};
-  }
+  const actor = store.user?.id;
+  if (!actor) throw new ApiError("سجّل الدخول قبل حفظ الحدث.");
+  const event = {clientEventId: crypto.randomUUID(), actor, kind, payload, occurredAt};
+  saveQueue([...queuedEvents(),event]);
+  const result = await flushOfflineQueue();
+  const rejected = result.errors?.filter(error => error.clientEventId === event.clientEventId) ?? [];
+  if (rejected.length) return {...result,rejected:rejected.length,errors:rejected};
+  return queuedEvents().some(item => item.clientEventId === event.clientEventId)
+    ? {queued:true,accepted:0,duplicates:0,rejected:0,errors:[]}
+    : result;
 }
 
-/** Send local events after reconnection; the server dedupes by clientEventId. */
+let activeFlush;
 export async function flushOfflineQueue() {
-  const events = queuedEvents();
-  if (!events.length) return {accepted: 0, duplicates: 0, rejected: 0, errors: []};
-  let result;
-  try {
-    result = await api("/api/sync/events", {method: "POST", body: {deviceId: deviceId(), events}});
-  } catch (error) {
-    if (unavailable(error)) return {accepted: 0, duplicates: 0, rejected: 0, errors: [], pending: events.length};
-    throw error;
+  while (activeFlush) await activeFlush;
+  const actor = store.user?.id;
+  if (!actor) return {accepted:0,duplicates:0,rejected:0,errors:[]};
+  activeFlush = flushFor(actor);
+  try { return await activeFlush; }
+  finally { activeFlush = undefined; }
+}
+
+async function flushFor(actor) {
+  const total = {accepted:0,duplicates:0,rejected:0,errors:[]};
+  while (store.user?.id === actor) {
+    const events = queuedEvents().filter(event => event.actor === actor && !event.rejection).slice(0,100);
+    if (!events.length) break;
+    let result;
+    try {
+      result = await api("/api/sync/events",{method:"POST",body:{deviceId:deviceId(),events},timeoutMs:6000});
+    } catch (error) {
+      if (unavailable(error) || error.status === 401) break;
+      throw error;
+    }
+    if (result.accepted + result.duplicates + result.rejected !== events.length) break;
+    const sent = new Set(events.map(event => event.clientEventId));
+    const rejected = new Map(result.errors.map(error => [error.clientEventId,error.message]));
+    saveQueue(queuedEvents().flatMap(event =>
+      !sent.has(event.clientEventId) ? [event] : rejected.has(event.clientEventId)
+        ? [{...event,rejection:rejected.get(event.clientEventId)}] : []));
+    for (const key of ["accepted","duplicates","rejected"]) total[key] += result[key];
+    total.errors.push(...result.errors);
   }
-  saveQueue([]);
-  return result;
+  return {...total,pending:offlineCount()};
 }
 
 export const go = route => {

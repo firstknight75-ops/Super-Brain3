@@ -19,7 +19,7 @@ export async function renderQuality(target, ctx) {
   const batches = await api("/api/batches");
   target.innerHTML = `
     ${pageHeader("الجودة والحجز وسلامة الغذاء", "فحوص الاستلام والإنتاج وما قبل الإفراج، والحجز والإفراج، والتتبع والاستدعاء",
-      can("recall.manage") ? `<button class="btn primary" id="recall-new">تمرين استدعاء</button>` : "")}
+      can("recall.manage") ? `<button class="btn" id="lot-drill">تمرين موقوت من تشغيلة</button> <button class="btn primary" id="recall-new">تمرين استدعاء</button>` : "")}
     <div class="kpis" style="margin-bottom:14px">
       <div class="kpi ${quality.heldQty ? "danger" : "ok"}"><div class="label">كميات محجوزة</div>
         <div class="value">${integer(quality.heldQty)}</div><div class="hint">${quality.holds.length} حجز نشط</div></div>
@@ -71,6 +71,22 @@ export async function renderQuality(target, ctx) {
       </div>
     </div>`;
 
+  document.getElementById("lot-drill")?.addEventListener("click", () => {
+    openModal({title:"تمرين استدعاء موقوت",submitLabel:"تتبّع",
+      body:field("رمز تشغيلة المادة","lot",{required:true}),
+      onSubmit:async values => {
+        const report = await api("/api/recall-drills",{method:"POST",body:{lot:values.lot}});
+        closeModal();
+        openModal({title:"نتيجة التمرين",submitLabel:"إغلاق",wide:true,
+          body:`<p>الزمن ${integer(report.elapsedMs)} مللي ثانية · الدفعات المرئية ${report.batches.length}</p>
+            <p>ربط الشحنات غير المثبت ${report.missingShipmentLinks} · روابط دفعات غير متاحة ${report.missingBatchLinks}</p>
+            <p>عملاء أوامر الإنتاج المحتملون · ${esc(report.candidateCustomers.join("، ") || "غير متاح")}</p>
+            <p>تغطية روابط الشحن · ${report.coveragePercent === null ? "غير متاح" : esc(report.coveragePercent) + "%"}</p>
+            <p>العملاء المثبتون بالسجلات · ${esc(report.confirmedCustomers.join("، ") || "غير متاح")}</p>
+            <ul>${report.batches.map(batch => `<li>${esc(batch.code)}</li>`).join("")}</ul>
+            <p>مرجع التمرين ${esc(report.id)}</p>`,onSubmit:async () => closeModal()});
+      }});
+  });
   document.getElementById("recall-new")?.addEventListener("click", () => recallModal(batches, ctx));
   document.querySelectorAll("[data-release]").forEach(button => button.addEventListener("click", () => releaseModal(button.dataset.release, ctx)));
   document.querySelectorAll("[data-recall]").forEach(button => button.addEventListener("click", () => openRecall(button.dataset.recall)));
@@ -80,7 +96,7 @@ function releaseModal(holdId, ctx) {
   openModal({title: "الإفراج عن حجز", submitLabel: "إفراج بدليل",
     body: `${field("سبب الإفراج (12 محرفًا على الأقل)", "note", {type: "textarea", required: true})}
       ${field("مرجع الدليل", "evidence", {required: true, placeholder: "QC-RECHECK-01"})}
-      <div class="hintbox">يُحفظ أثر الإفراج مع الحساب المخول والدليل، ويُرسل إلى ERP. لا يُفرج عن كمية دون فحص ناجح.</div>`,
+      <div class="hintbox">يُحفظ أثر الإفراج مع الحساب المخول والدليل. لا يُفرج عن كمية دون فحص ناجح.</div>`,
     onSubmit: async values => {
       await api(`/api/holds/${holdId}/release`, {method: "POST", body: {note: values.note, evidence: values.evidence}});
       toast("أُفرج عن الحجز", "ok");

@@ -20,7 +20,7 @@ const paths = {
   laboratory:["/mind-lab","/api/decision-core"],
   financials:["/plan-kpis","/collection","/api/plan-kpis"],
   geography:["/company-map","/api/company-map"],
-  ingestion:["/data-center","/api/intake","/api/observations","/api/import-runs","/api/factory-data","/api/factory-shifts"],
+  ingestion:["/data-center","/api/intake","/api/observations","/api/import-runs","/api/factory-data","/api/factory-shifts","/api/factory-operations"],
   reporting:["/weekly-report","/memory"],
 };
 

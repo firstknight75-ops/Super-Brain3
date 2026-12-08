@@ -202,3 +202,16 @@ export async function scanFactoryFolder(profiles: Expectation[], folder: string)
     }
   }
 }
+
+/** Read only fields whose exact match was required against the independent ERP reference. */
+export function reconciledFactoryRows(source: string, fields: string[]) {
+  const profiles = configureFactorySources();
+  return profiles.flatMap(profile => {
+    if (profile.source !== source || !fields.every(name => profile.reconciliation?.fields.some(rule =>
+      rule.field === name && rule.type === "text"))) return [];
+    const status = statusFor(profile,profiles);
+    if (status.reconciliation?.state !== "matched") return [];
+    return rowsOf(latest(profile.source,profile.period)).map(row =>
+      Object.fromEntries(fields.map(name => [name,String(row[name])])));
+  });
+}

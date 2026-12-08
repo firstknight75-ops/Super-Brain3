@@ -18,9 +18,18 @@ test("BakeryPulse signs and acknowledges a stable shift snapshot through Super B
     await writeFile(join(inbox,"erp.2025-02.json"),JSON.stringify({
       source:"erp",period:profile.period,rows:[{order:"A",quantity:0}],
     }));
+    const shipmentFields = ["batchCode","customerCode","shipmentDocument"];
+    const shipments = {...profile,source:"shipments",keyField:"key",expectedKeys:["S1"],requiredFields:shipmentFields,
+      reconciliation:{referenceSource:"erp_shipments",fields:shipmentFields.map(field => ({field,type:"text"}))}};
+    const erpShipments = {...shipments,source:"erp_shipments",reconciliation:undefined};
+    const shipmentRow = {key:"S1",batchCode:"TEST-BATCH",customerCode:"CUSTOMER",shipmentDocument:"INV-1"};
+    await writeFile(join(inbox,"erp_shipments.2025-02.json"),JSON.stringify({
+      source:"erp_shipments",period:profile.period,rows:[shipmentRow],
+    }));
     brain = await startTestServer(dir,join(dir,"cycle.sqlite"),false,{
       SUPER_BRAIN_FACTORY_INBOX:inbox,
-      SUPER_BRAIN_FACTORY_EXPECTATIONS:JSON.stringify([profile,reference]),
+      SUPER_BRAIN_SHIPMENT_SOURCE:"shipments",
+      SUPER_BRAIN_FACTORY_EXPECTATIONS:JSON.stringify([profile,reference,shipments,erpShipments]),
     });
     Object.assign(process.env,{
       BP_DB_PATH:join(dir,"bakery.sqlite"),BP_SEED_DEMO:"1",BP_AUTOSYNC:"0",ERP_ADAPTER:"read-only",
@@ -65,8 +74,12 @@ test("BakeryPulse signs and acknowledges a stable shift snapshot through Super B
     const mismatch = await (await run(receiver,{action:"review"})).json();
     assert.equal(mismatch.exceptions.find(row => row.id === alertId).kind,"mismatch");
     assert.equal(mismatch.exceptions.find(row => row.id === alertId).differences,1);
-    assert.equal((await upload(0)).status,200);
     assert.equal((await run(receiver,{action:"acknowledge",handoverId})).status,200);
+    const next = await run(receiver,{...sign,shift:bootstrap.shifts[1].id});
+    assert.equal(next.status,200);
+    const secondHandover = (await next.json()).handoverId;
+    assert.equal((await upload(0)).status,200);
+    assert.equal((await run(signer,{action:"acknowledge",handoverId:secondHandover})).status,200);
     const after = await (await run(receiver,{action:"review"})).json();
     assert.ok(!after.exceptions.some(row => row.id === alertId));
     assert.ok(after.handovers[0].snapshot.some(row => row.id === alertId));
@@ -74,6 +87,33 @@ test("BakeryPulse signs and acknowledges a stable shift snapshot through Super B
     assert.ok(Array.isArray(after.handovers[0].summary.outputs));
     assert.ok(after.handovers[0].summary.downtimeMinutes >= 0);
     assert.equal((await run(receiver,{action:"acknowledge",handoverId})).status,409);
+    assert.equal(after.handovers.filter(row => row.snapshot.some(entry => entry.id === alertId)).length,2);
+    const lot = bakery.db.prepare(`SELECT l.lot_code FROM batch_materials m
+      JOIN lots l ON l.id=m.lot_id WHERE m.kind='consume' LIMIT 1`).get().lot_code;
+    const drill = await send("/api/recall-drills",receiver,{lot});
+    assert.equal(drill.status,200);
+    const report = await drill.json();
+    assert.ok(report.batches.length > 0);
+    assert.equal(report.state,"incomplete");
+    assert.equal(report.affectedCustomers,null);
+    assert.equal(report.missingShipmentLinks,report.batches.length);
+    const shipmentsUpload = await fetch(brain.base+"/api/v1/factory-data",{
+      method:"POST",headers:{...brain.clientHeaders,cookie,"content-type":"application/json"},
+      body:JSON.stringify({source:"shipments",period:profile.period,
+        content:JSON.stringify({source:"shipments",period:profile.period,rows:[shipmentRow]})}),
+    });
+    assert.equal((await shipmentsUpload.json()).expectation.reconciliation.state,"matched");
+    const verified = await fetch(brain.base+"/api/v1/factory-operations",{
+      method:"POST",headers:{...brain.clientHeaders,cookie,"content-type":"application/json"},
+      body:JSON.stringify({action:"recall",actor:"test",lot:"LOT",startedAt:Date.now(),roots:["original"],
+        batches:[{id:"original",code:"TEST-BATCH",customer:null}],links:[]}),
+    });
+    const verifiedReport = await verified.json();
+    assert.deepEqual(verifiedReport.affectedCustomers,["CUSTOMER"]);
+    assert.equal(verifiedReport.coveragePercent,100);
+    const rejected = await send("/api/sync/events",receiver,{deviceId:"test-tablet",
+      events:[{clientEventId:"no-offline-release",kind:"quality.release",payload:{}}]});
+    assert.equal((await rejected.json()).rejected,1);
   } finally {
     await bakery?.close();
     await brain?.close();

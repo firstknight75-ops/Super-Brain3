@@ -21,7 +21,7 @@ import {latestCost, verifyCost} from "./lib/costing.mjs";
 import {reconciliation, listSubmissions, retrySubmission, submitActual, syncHold, erpAdapter} from "./services/erp.mjs";
 import {IMPORT_KINDS, prepare, commit, importHistory} from "./services/importer.mjs";
 import {runManufacturingScenario, detectBatchDeviations, flushOutbox, getCase, health as brainHealth, impactPreview,
-  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail, factoryData, factoryShift} from "./services/brain.mjs";
+  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail, factoryData, factoryShift, factoryOperation} from "./services/brain.mjs";
 import {scenarioFacts, storeScenarioRow} from "./services/scenarios.mjs";
 import {strategyView, createObjective, createKeyResult, createInitiative, setAttribution, decisionTrace} from "./services/strategy.mjs";
 import {kpis, byLine, pulse, costSummary, profitability, dashboardFilters} from "./services/analytics.mjs";
@@ -70,6 +70,7 @@ function routes() {
     lines: many(db, "SELECT * FROM lines ORDER BY code"),
     stages: many(db, "SELECT * FROM stages ORDER BY line_id, seq"),
     shifts: many(db, "SELECT * FROM shifts ORDER BY start_min"),
+    shiftPilotLine:config.shiftPilotLine,
     machines: many(db, "SELECT id, line_id, code, name, kind, criticality FROM machines ORDER BY line_id, code"),
     recipes: many(db, `SELECT r.id, r.code, r.name, r.item_id, rv.id AS version_id, rv.version, rv.status,
         rv.units_per_carton, rv.approved_at FROM recipes r LEFT JOIN recipe_versions rv ON rv.recipe_id=r.id
@@ -197,6 +198,31 @@ function routes() {
 
   r("GET", "/api/trace/forward", "trace.read", ({db, query, user}) => traceForward(db, query.lot, user));
   r("GET", "/api/trace/backward", "trace.read", ({db, query, user}) => traceBackward(db, query.code, user));
+  r("POST", "/api/recall-drills", "recall.manage", async ({db,body,user}) => {
+    const startedAt = Date.now();
+    const lot = one(db,"SELECT id,lot_code FROM lots WHERE lot_code=?",String(body.lot ?? "").trim());
+    if (!lot) throw notFound("تشغيلة المادة غير موجودة.");
+    const scoped = many(db,`SELECT b.id,b.code,b.line_id,b.site_id,c.code AS customer
+      FROM batches b JOIN work_orders w ON w.id=b.work_order_id
+      LEFT JOIN customers c ON c.id=w.customer_id`).filter(row => {
+        try { assertLineScope(db,user,row.line_id,{siteId:row.site_id}); return true; }
+        catch (error) { if (error.status === 403) return false; throw error; }
+      });
+    const allowed = new Set(scoped.map(row => row.id));
+    // Traverse through hidden nodes inside the factory database but give the engine only visible IDs.
+    const affected = many(db,`WITH RECURSIVE affected(id) AS (
+      SELECT batch_id FROM batch_materials WHERE lot_id=? AND kind='consume'
+      UNION SELECT r.to_batch_id FROM reprocessing_links r JOIN affected a ON a.id=r.from_batch_id
+    ) SELECT id FROM affected`,lot.id);
+    const ids = new Map(affected.map(({id},index) => [id,allowed.has(id) ? id : `out-of-scope-${index}`]));
+    const roots = many(db,"SELECT DISTINCT batch_id FROM batch_materials WHERE lot_id=? AND kind='consume'",lot.id)
+      .map(row => ids.get(row.batch_id));
+    const links = many(db,"SELECT from_batch_id,to_batch_id FROM reprocessing_links")
+      .filter(row => ids.has(row.from_batch_id) && ids.has(row.to_batch_id))
+      .map(row => [ids.get(row.from_batch_id),ids.get(row.to_batch_id)]);
+    return factoryOperation({action:"recall",actor:user.id,lot:lot.lot_code,startedAt,
+      roots,batches:scoped.filter(row => ids.has(row.id)),links});
+  });
   r("GET", "/api/recalls", "trace.read", ({db}) => many(db, "SELECT * FROM recall_exercises ORDER BY opened_at DESC"));
   r("POST", "/api/recalls", "recall.manage", ({db, body, user, requestId}) =>
     openRecall(db, {code: body.code, title: body.title, batchIds: body.batchIds, user, requestId}));
@@ -233,6 +259,8 @@ function routes() {
     const line = one(db,"SELECT id,site_id FROM lines WHERE id=?",String(body.line ?? ""));
     if (!line) throw notFound("خط الإنتاج غير موجود.");
     assertLineScope(db,user,line.id,{siteId:line.site_id});
+    if (config.shiftPilotLine && line.id !== config.shiftPilotLine)
+      throw forbidden("تسليم الوردية مفعّل حاليًا على خط التجربة.");
     const input = {line:line.id,action:body.action,actor:user.id};
     if (body.action === "acknowledge") return factoryShift({...input,handoverId:body.handoverId});
     const facts = {
@@ -393,8 +421,22 @@ function routes() {
   r("POST", "/api/integration/brain/sync", "integration.manage", async ({db, user, requestId}) =>
     flushOutbox(db, {user, requestId}));
   r("GET", "/api/sync/status", "sync.read", ({db, user}) => deviceStatus(db, user));
-  r("POST", "/api/sync/events", "sync.read", ({db, body, user, requestId}) =>
-    ingestEvents(db, {deviceId: body.deviceId, events: body.events, user, requestId}));
+  r("POST", "/api/sync/events", "sync.read", async ({db, body, user, requestId}) => {
+    if (!config.brain.clientKey) return ingestEvents(db, {deviceId:body.deviceId,events:body.events,user,requestId});
+    if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > 100)
+      throw bad("أرسل بين 1 و100 حدث.");
+    const valid = body.events.filter(event => typeof event?.clientEventId === "string" &&
+      event.clientEventId.trim().length && event.clientEventId.length <= 120);
+    const policy = valid.length ? await factoryOperation({action:"sync",actor:user.id,events:valid.map(event => ({
+      clientEventId:event.clientEventId,kind:String(event.kind ?? "unknown"),actor:event.actor,
+    }))}) : {rejected:[]};
+    const rejectedIds = new Set(policy.rejected.map(row => row.clientEventId));
+    const eligible = body.events.filter(event => !rejectedIds.has(event?.clientEventId));
+    const result = eligible.length ? ingestEvents(db,{deviceId:body.deviceId,events:eligible,user,requestId}) :
+      {accepted:0,duplicates:0,rejected:0,errors:[]};
+    return {...result,rejected:result.rejected + body.events.length - eligible.length,
+      errors:[...result.errors,...policy.rejected]};
+  });
 
   r("GET", "/api/summary/sample", "batch.read", ({db}) => {
     const rows = many(db, `SELECT b.code, b.status, b.planned_qty, b.id FROM batches b`);

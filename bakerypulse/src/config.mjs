@@ -21,6 +21,7 @@ export const config = {
   secureCookies: env.BP_SECURE_COOKIES === "1",
   seedDemo: env.BP_SEED_DEMO !== "0",
   timezone: "Asia/Baghdad",
+  shiftPilotLine: env.BP_SHIFT_PILOT_LINE_ID ?? "",
   currency: "IQD",
   erp: {
     adapter: env.ERP_ADAPTER ?? (env.BP_SEED_DEMO === "0" ? "read-only" : "mock"),

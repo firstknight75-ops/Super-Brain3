@@ -17,11 +17,12 @@ import * as governance from "./app/api/raid/route";
 import * as rules from "./app/api/rules/route";
 import * as factoryData from "./app/api/factory-data/route";
 import * as factoryShifts from "./app/api/factory-shifts/route";
+import * as factoryOperations from "./app/api/factory-operations/route";
 
 type Context = { params: Promise<Record<string,string>> };
 type Route = Partial<Record<"GET"|"POST",(request:Request,context:Context)=>Response|Promise<Response>>>;
 const routes:Record<string,Route> = {
-  health,intake,observations,cycle,"decision-core":engine,"plan-kpis":metrics,strategy,raid:governance,rules,"factory-data":factoryData,"factory-shifts":factoryShifts,
+  health,intake,observations,cycle,"decision-core":engine,"plan-kpis":metrics,strategy,raid:governance,rules,"factory-data":factoryData,"factory-shifts":factoryShifts,"factory-operations":factoryOperations,
 };
 const digest=(value:string)=>createHash("sha256").update(value).digest();
 const clientId=process.env.SUPER_BRAIN_CLIENT_ID;

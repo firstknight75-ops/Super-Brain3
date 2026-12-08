@@ -1,4 +1,4 @@
-import {api, store, go, can, submitEvent, flushOfflineQueue, offlineCount} from "./store.js";
+import {api, store, go, can, submitEvent, flushOfflineQueue, offlineCount, offlineEvents} from "./store.js";
 import {esc, money, integer, decimal, pct, at, shortDay, badge, toast, openModal, closeModal,
   field, empty, pageHeader, progress, detailRow, signed} from "./ui.js";
 import {renderQuality, renderInventory, renderMaintenance, renderCosting, renderCases, renderCase, renderStrategy,
@@ -69,6 +69,7 @@ function showApp() {
       toast(`زامن ${integer(result.accepted + result.duplicates)} حدثًا محليًا`, "ok");
       route();
     }
+    if (result.rejected) toast(`أحداث تحتاج مراجعة · ${integer(result.rejected)}. بقيت محفوظة على الجهاز.`, "warn");
     refreshSync();
   }).catch(() => {});
 }
@@ -80,6 +81,7 @@ window.addEventListener("online", () => {
       toast(`زامن ${integer(result.accepted + result.duplicates)} حدثًا بعد عودة الاتصال`, "ok");
       route();
     }
+    if (result.rejected) toast(`أحداث تحتاج مراجعة · ${integer(result.rejected)}. بقيت محفوظة على الجهاز.`, "warn");
     refreshSync();
   }).catch(() => {});
 });
@@ -89,6 +91,21 @@ function tickClock() {
   const clock = document.getElementById("factory-clock");
   if (clock) clock.textContent = at(new Date().toISOString());
 }
+
+document.getElementById("sync-pill")?.addEventListener("click", () => {
+  if (!store.user) return;
+  const events = offlineEvents();
+  openModal({title:"أحداث الجهاز",submitLabel:"مزامنة الأحداث المعلّقة",
+    body:events.length ? `<ul>${events.map(event =>
+      `<li>${esc(event.kind)} · ${esc(at(event.occurredAt))} · ${esc(event.rejection ?? "بانتظار المزامنة")}</li>`).join("")}</ul>`
+      : "<p>لا أحداث محفوظة لهذا الحساب على الجهاز.</p>",
+    onSubmit:async () => {
+      const result = await flushOfflineQueue();
+      toast(`أُرسل ${integer(result.accepted + result.duplicates)} · محفوظ محليًا ${integer(offlineCount())}`, "ok");
+      closeModal();
+      await refreshSync();
+    }});
+});
 
 async function refreshSync() {
   const pill = document.getElementById("sync-pill");
@@ -144,8 +161,9 @@ async function route() {
 
 /* ------------------------------- pulse ------------------------------- */
 function setupShiftBoard(panel) {
-  const {lines,shifts,today} = store.bootstrap;
-  const allowed = lines.filter(line => store.user.role === "executive" ||
+  const {lines,shifts,today,shiftPilotLine} = store.bootstrap;
+  const allowed = lines.filter(line => !shiftPilotLine || line.id === shiftPilotLine)
+    .filter(line => store.user.role === "executive" ||
     ((!store.user.siteId || line.site_id === store.user.siteId) &&
       (!store.user.lineIds.length || store.user.lineIds.includes(line.id))));
   if (!allowed.length) { panel.hidden = true; return; }
