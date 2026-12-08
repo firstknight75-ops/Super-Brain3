@@ -149,30 +149,54 @@ export async function renderProfitability(target) {
 }
 
 /* =============================== SPC =============================== */
+// Fixed canvas: the plot keeps its own margins and a right-hand label gutter,
+// so the drawing scales uniformly and never stretches horizontally.
+const SPC = {width: 752, height: 214, left: 44, right: 588, top: 20, bottom: 172, gutter: 674};
+
 function spcSvg(chart) {
   const points = chart.points;
   if (!points.length) return empty("لا عينات لهذه المواصفة بعد.", "سجّل عينة من الزر أعلاه لبدء المخطط.");
-  const lines = [chart.stats.mean, chart.stats.ucl, chart.stats.lcl, chart.spec.min, chart.spec.max].filter(value => value !== null);
+  const lines = [chart.stats.mean, chart.stats.ucl, chart.stats.lcl, chart.spec.min, chart.spec.max]
+    .filter(value => value !== null && value !== undefined);
   const values = points.map(point => point.value);
   let min = Math.min(...values, ...lines);
   let max = Math.max(...values, ...lines);
   if (min === max) { min -= 1; max += 1; }
   const pad = (max - min) * 0.08;
   min -= pad; max += pad;
-  const x = index => points.length === 1 ? 320 : 46 + index * (548 / (points.length - 1));
-  const y = value => 184 - ((value - min) / (max - min)) * 150;
-  const line = (value, className, label) => value === null ? "" :
-    `<line class="${className}" x1="40" x2="600" y1="${y(value)}" y2="${y(value)}" />
-      <text x="606" y="${y(value) + 3}" class="spc-label">${label} ${number(value)}</text>`;
-  return `<div class="spc-chart" role="img" aria-label="مخطط SPC لـ ${esc(chart.spec.parameter)}">
-    <svg viewBox="0 0 700 210" preserveAspectRatio="none">
-      <line class="spc-axis" x1="40" x2="600" y1="184" y2="184" />
-      ${line(chart.spec.max, "spc-limit", "الحد الأعلى")}
-      ${line(chart.stats.ucl, "spc-control", "UCL")}
-      ${line(chart.stats.mean, "spc-mean", "المتوسط")}
-      ${line(chart.stats.lcl, "spc-control", "LCL")}
-      ${line(chart.spec.min, "spc-limit", "الحد الأدنى")}
-      ${points.map((point, index) => `<circle cx="${x(index)}" cy="${y(point.value)}" r="${point.outOfControl ? 5 : 3.4}"
+  const plotWidth = SPC.right - SPC.left;
+  const x = index => points.length === 1 ? SPC.left + plotWidth / 2 : SPC.left + index * (plotWidth / (points.length - 1));
+  const y = value => SPC.bottom - ((value - min) / (max - min)) * (SPC.bottom - SPC.top);
+
+  // One entry per reference line; labels are stacked top-down so close values
+  // never print on top of each other inside the gutter.
+  const reference = [
+    {value: chart.spec.max, className: "spc-limit", label: "حد المواصفة الأعلى"},
+    {value: chart.stats.ucl, className: "spc-control", label: "UCL"},
+    {value: chart.stats.mean, className: "spc-mean", label: "المتوسط"},
+    {value: chart.stats.lcl, className: "spc-control", label: "LCL"},
+    {value: chart.spec.min, className: "spc-limit", label: "حد المواصفة الأدنى"},
+  ].filter(item => item.value !== null && item.value !== undefined)
+    .map(item => ({...item, lineY: y(item.value)}))
+    .sort((a, b) => a.lineY - b.lineY);
+  reference.forEach((item, index) => {
+    const floor = index === 0 ? SPC.top + 4 : reference[index - 1].labelY + 13;
+    item.labelY = Math.max(item.lineY + 3.4, floor);
+  });
+  const overflow = (reference.at(-1)?.labelY ?? 0) - (SPC.height - 12);
+  if (overflow > 0) reference.forEach(item => { item.labelY -= overflow; });
+
+  const rule = item => `<line class="${item.className}" x1="${SPC.left}" x2="${SPC.right}"
+        y1="${item.lineY.toFixed(1)}" y2="${item.lineY.toFixed(1)}" />
+      ${Math.abs(item.labelY - item.lineY) > 4
+        ? `<line class="spc-leader" x1="${SPC.right}" x2="${SPC.right + 8}" y1="${item.lineY.toFixed(1)}" y2="${(item.labelY - 3).toFixed(1)}" />`
+        : ""}
+      <text class="spc-label" x="${SPC.gutter}" y="${item.labelY.toFixed(1)}" text-anchor="middle">${esc(item.label)} <tspan class="spc-num" dir="ltr">${number(item.value)}</tspan></text>`;
+  return `<div class="spc-chart" role="img" aria-label="مخطط SPC لـ ${esc(chart.spec.parameter)} (${esc(chart.spec.unit)})">
+    <svg viewBox="0 0 ${SPC.width} ${SPC.height}" preserveAspectRatio="xMidYMid meet">
+      <line class="spc-axis" x1="${SPC.left}" x2="${SPC.right}" y1="${SPC.bottom}" y2="${SPC.bottom}" />
+      ${reference.map(rule).join("")}
+      ${points.map((point, index) => `<circle cx="${x(index).toFixed(1)}" cy="${y(point.value).toFixed(1)}" r="${point.outOfControl ? 4.6 : 3.2}"
         class="spc-point ${point.outOfControl ? "out" : ""}"><title>${esc(shortDay(point.measuredAt))} · ${number(point.value)} ${esc(point.unit)}</title></circle>`).join("")}
     </svg>
   </div>`;

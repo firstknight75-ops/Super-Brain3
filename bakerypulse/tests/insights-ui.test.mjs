@@ -90,6 +90,17 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
   await navigate("spc", "#spc-sample", "شاشة SPC لم تُرسم");
   assert.match(document.body.textContent, /ضبط العمليات الإحصائي/);
   assert.ok(document.querySelector(".spc-chart svg"), "مخطط SPC");
+  const spcSvg = document.querySelector(".spc-chart svg");
+  assert.equal(spcSvg.getAttribute("preserveAspectRatio"), "xMidYMid meet", "مخطط SPC يتسع بنسبة ثابتة");
+  assert.equal(spcSvg.querySelectorAll("ellipse").length, 0, "نقاط SPC دوائر لا أشكال مشوهة");
+  const spcLabels = [...spcSvg.querySelectorAll(".spc-label")];
+  assert.ok(spcLabels.length >= 3, "تسميات حدود SPC");
+  assert.match(spcLabels[0].textContent, /[\u0600-\u06FF]/, "تسمية عربية داخل SVG");
+  assert.match(spcLabels[0].textContent, /[0-9\u0660-\u0669]/, "رقم داخل تسمية SPC");
+  const labelYs = spcLabels.map(node => Number(node.getAttribute("y")));
+  assert.ok(labelYs.every((value, index) => index === 0 || value - labelYs[index - 1] >= 12.5),
+    "تسميات SPC غير متراكبة");
+  assert.ok(spcLabels.every(node => Number(node.getAttribute("x")) > 588), "تسميات SPC في هوامش المخطط");
   const before = ctx.db.prepare("SELECT COUNT(*) AS n FROM spc_samples").get().n;
   document.getElementById("spc-sample").click();
   await waitFor(() => document.getElementById("modal-form"), "نموذج عينة SPC");
