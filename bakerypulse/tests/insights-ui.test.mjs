@@ -129,6 +129,12 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
   assert.match(document.body.textContent, /الصيانة التنبؤية/);
   assert.match(document.body.textContent, /EQ-OVEN-3/);
   assert.match(document.body.textContent, /مرتفع/);
+  // Numbers on the analysis screens use Arabic-Indic digits, like the rest of the UI.
+  assert.match(document.body.textContent, /درجة نسبية ٠–١٠٠/);
+  assert.match(document.body.textContent, /أعطال [٠-٩]+ · توقف/, "أرقام الأدلة بالأرقام العربية");
+  assert.match(document.body.textContent, /خلال [٠-٩]+ يومًا/);
+  const riskScores = [...document.querySelectorAll("main table tbody tr td:nth-child(4) strong")].map(node => node.textContent.trim());
+  assert.ok(riskScores.length && riskScores.every(value => /^[٠-٩٫]+$/.test(value)), `درجات المخاطر عربية: ${riskScores.join("|")}`);
   const windowSelect = document.getElementById("forecast-days");
   windowSelect.value = "30";
   windowSelect.dispatchEvent(new window.Event("change", {bubbles: true}));

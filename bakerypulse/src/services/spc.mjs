@@ -50,10 +50,10 @@ function violations(points, sigma) {
   };
   if (sigma === null || sigma <= 0) return [];
   points.forEach((point, index) => {
-    if (point.z != null && Math.abs(point.z) > 3) add(index, "نقطة خارج حدود 3 سيجما");
+    if (point.z != null && Math.abs(point.z) > 3) add(index, "نقطة خارج حدود ٣ سيجما");
     const window = points.slice(Math.max(0, index - 2), index + 1);
     if (window.length === 3 && window.filter(row => Math.abs(row.z) > 2).length >= 2) {
-      add(index, "قاعدتان من ثلاث بين 2 و3 سيجما");
+      add(index, "قاعدتان من ثلاث بين ٢ و٣ سيجما");
     }
   });
   let side = 0;
@@ -118,7 +118,7 @@ export function spcChart(db, {specId, from, to, user}) {
         note: cpk >= 1.33 ? "قدرة مقبولة (Cpk ≥ 1.33)." : cpk >= 1 ? "قدرة هامشية؛ راجع الانحراف." : "قدرة غير كافية؛ أوقف التحسين على العملية."},
     points, findings,
     byBatch: Object.entries(counts).map(([batch, samples]) => ({batch, samples})),
-    note: "مخطط الأفراد والمتحرك (X-MR) بحدود 3 سيجما من البيانات نفسها؛ ليس بديلًا عن حدود معتمدة مسبقًا.",
+    note: "مخطط الأفراد والمتحرك (X-MR) بحدود ٣ سيجما من البيانات نفسها؛ ليس بديلًا عن حدود معتمدة مسبقًا.",
     from: from ?? null, to: to ?? null,
   };
 }

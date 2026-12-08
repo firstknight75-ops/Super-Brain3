@@ -10,9 +10,11 @@ const addDays = (iso, days) => {
 };
 const query = key => store.query?.get(key) ?? "";
 const number = value => new Intl.NumberFormat("ar-IQ", {maximumFractionDigits: 1}).format(Number(value ?? 0));
+const ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+const arabicDigits = value => String(value).replace(/\d/g, digit => ARABIC_DIGITS[Number(digit)]);
 const clockMin = minutes => {
   const value = ((Number(minutes) % 1440) + 1440) % 1440;
-  return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+  return `${arabicDigits(String(Math.floor(value / 60)).padStart(2, "0"))}:${arabicDigits(String(value % 60).padStart(2, "0"))}`;
 };
 
 /* =============================== scheduling =============================== */
@@ -23,10 +25,10 @@ export async function renderSchedule(target) {
   target.innerHTML = `
     ${pageHeader("الجدولة محدودة الطاقة", "تسلسل أوامر التصنيع حسب الاستحقاق على الخطوط، مع حجب الصيانة المفتوحة وإظهار التأخر والنقص",
       `<label class="field" style="margin:0">أفق الجدولة
-        <select id="schedule-days">${[3, 7, 14].map(value => `<option value="${value}" ${value === days ? "selected" : ""}>${value} أيام</option>`).join("")}</select>
+        <select id="schedule-days">${[3, 7, 14].map(value => `<option value="${value}" ${value === days ? "selected" : ""}>${integer(value)} أيام</option>`).join("")}</select>
       </label>`)}
     <div class="kpis" style="margin-bottom:14px">
-      <div class="kpi brand"><div class="label">إشغال الخطوط</div><div class="value">${data.totals.utilizationPct === null ? "—" : `${data.totals.utilizationPct}%`}</div>
+      <div class="kpi brand"><div class="label">إشغال الخطوط</div><div class="value">${data.totals.utilizationPct === null ? "—" : `${decimal(data.totals.utilizationPct)}%`}</div>
         <div class="hint">${integer(data.assignments.length)} مهمة مجدولة</div></div>
       <div class="kpi ok"><div class="label">وحدات مجدولة</div><div class="value">${integer(data.totals.scheduledUnits)}</div>
         <div class="hint">${integer(data.totals.scheduledOrders)} أمرًا</div></div>
@@ -56,9 +58,9 @@ export async function renderSchedule(target) {
       <div class="stack">
         <div class="card"><div class="card-title"><h2>طاقة الخطوط</h2></div>
           ${data.lines.map(line => `<div style="margin-bottom:12px">
-            <div class="spread"><strong>${esc(line.name)}</strong><span class="numeric small">${line.utilizationPct ?? 0}%</span></div>
+            <div class="spread"><strong>${esc(line.name)}</strong><span class="numeric small">${decimal(line.utilizationPct ?? 0)}%</span></div>
             ${progress((line.utilizationPct ?? 0) / 100)}
-            <div class="tiny muted">${integer(line.scheduledUnits)} وحدة · ${decimal(line.scheduledHours)} ساعة · حجب صيانة ${line.maintenanceBlockHours} ساعة</div>
+            <div class="tiny muted">${integer(line.scheduledUnits)} وحدة · ${decimal(line.scheduledHours)} ساعة · حجب صيانة ${decimal(line.maintenanceBlockHours)} ساعة</div>
             <div class="tiny muted">نوافذ الورديات: ${(line.shiftWindows ?? []).map(window => `${clockMin(window.startMinute)}–${clockMin(window.endMinute)}`).join("، ") || "—"}</div>
           </div>`).join("")}
         </div>
@@ -101,7 +103,7 @@ export async function renderProfitability(target) {
       <div class="kpi gold"><div class="label">تكلفة المبيعات</div><div class="value">${money(data.totals.cogs)}</div>
         <div class="hint">بعد ائتمان النواتج الثانوية</div></div>
       <div class="kpi ${data.totals.margin < 0 ? "danger" : "ok"}"><div class="label">الهامش</div><div class="value">${money(data.totals.margin)}</div>
-        <div class="hint">${data.totals.marginPct === null ? "—" : `${data.totals.marginPct}%`} من الإيراد</div></div>
+        <div class="hint">${data.totals.marginPct === null ? "—" : `${decimal(data.totals.marginPct)}%`} من الإيراد</div></div>
       <div class="kpi warn"><div class="label">فواتير غير مرتبطة</div><div class="value">${integer(data.unmatchedInvoices.length)}</div>
         <div class="hint">لا شحنة طلب مرتبطة بها</div></div>
     </div>
@@ -114,7 +116,7 @@ export async function renderProfitability(target) {
               <td>${esc(row.customer)}</td><td>${esc(row.item)}</td>
               <td class="numeric small">${integer(row.orderedQty)} / ${integer(row.shippedQty)} / ${integer(row.invoicedQty)}</td>
               <td class="numeric">${money(row.revenue)}</td>
-              <td class="numeric">${row.margin === null ? "—" : money(row.margin)}${row.marginPct === null ? "" : `<div class="tiny">${row.marginPct}%</div>`}</td>
+              <td class="numeric">${row.margin === null ? "—" : money(row.margin)}${row.marginPct === null ? "" : `<div class="tiny">${decimal(row.marginPct)}%</div>`}</td>
               <td>${badge(matchTones[row.match.status] ?? "neutral", matchLabels[row.match.status] ?? row.match.status)}
                 ${row.match.flags.length ? `<div class="tiny muted">${row.match.flags.map(flag => esc(flagLabels[flag] ?? flag)).join(" · ")}</div>` : ""}</td>
             </tr>`).join("")}</tbody></table></div>` : empty("لا طلبات في هذه الفترة.", "وسّع المدى أو أنشئ طلبًا من واجهة الطلبات.")}
@@ -130,9 +132,9 @@ export async function renderProfitability(target) {
       <div class="stack">
         <div class="card"><div class="card-title"><h2>ربحية العملاء</h2></div>
           <div class="table-wrap"><table><thead><tr><th>العميل</th><th>طلبات</th><th>الهامش</th><th>النسبة</th></tr></thead>
-            <tbody>${data.customers.map(row => `<tr><td>${esc(row.customer)}<div class="tiny muted">${row.flaggedOrders ? `${row.flaggedOrders} طلبًا بملاحظات` : "مطابقة كاملة"}</div></td>
+            <tbody>${data.customers.map(row => `<tr><td>${esc(row.customer)}<div class="tiny muted">${row.flaggedOrders ? `${integer(row.flaggedOrders)} طلبًا بملاحظات` : "مطابقة كاملة"}</div></td>
               <td class="numeric">${integer(row.orders)}</td><td class="numeric">${money(row.margin)}</td>
-              <td class="numeric">${row.marginPct === null ? "—" : `${row.marginPct}%`}</td></tr>`).join("")}</tbody></table></div>
+              <td class="numeric">${row.marginPct === null ? "—" : `${decimal(row.marginPct)}%`}</td></tr>`).join("")}</tbody></table></div>
         </div>
         <div class="card"><div class="card-title"><h2>سياسة التقييم</h2></div>
           <p class="small">${esc(data.policy)}</p>
@@ -239,16 +241,16 @@ export async function renderSpc(target, ctx) {
           <div class="hint">${chart.enoughSamples ? "عدد كافٍ للحساب" : `الحد الأدنى ${integer(chart.minimumSamples)}`}</div></div>
       </div>
       <div class="grid side">
-        <div class="card"><div class="card-title"><h2>مخطط ${esc(chart.spec.parameter)}</h2><span class="tiny muted">حدود 3 سيجما من البيانات</span></div>
+        <div class="card"><div class="card-title"><h2>مخطط ${esc(chart.spec.parameter)}</h2><span class="tiny muted">حدود ٣ سيجما من البيانات</span></div>
           ${spcSvg(chart)}
           <div class="hintbox">${esc(chart.note)}</div>
           ${chart.findings.length ? `<div class="warnbox" style="margin-top:8px"><strong>نقاط تحتاج تحقيقًا:</strong>
-            ${chart.findings.map(item => `#${item.index} (${decimal(item.value)}) — ${item.rules.map(rule => esc(rule)).join("، ")}`).join(" · ")}</div>` : ""}
+            ${chart.findings.map(item => `#${arabicDigits(item.index)} (${decimal(item.value)}) — ${item.rules.map(rule => esc(rule)).join("، ")}`).join(" · ")}</div>` : ""}
         </div>
         <div class="stack">
           <div class="card"><div class="card-title"><h2>آخر العينات</h2></div>
             <div class="table-wrap"><table><thead><tr><th>#</th><th>الدفعة</th><th>القيمة</th><th>الوقت</th><th>الحالة</th></tr></thead>
-              <tbody>${chart.points.slice(-10).reverse().map(point => `<tr><td class="numeric">${point.index}</td>
+              <tbody>${chart.points.slice(-10).reverse().map(point => `<tr><td class="numeric">${arabicDigits(point.index)}</td>
                 <td class="mono small">${esc(point.batchCode ?? "يدوي")}</td>
                 <td class="numeric">${decimal(point.value)} ${esc(point.unit)}</td><td class="small">${at(point.measuredAt)}</td>
                 <td>${point.outOfControl ? badge("danger", "خارج الحد") : badge("ok", "داخل الحد")}</td></tr>`).join("")}</tbody></table></div>
@@ -294,7 +296,7 @@ export async function renderGolden(target, ctx) {
       can("quality.release") ? `<button class="btn primary" id="golden-designate">اعتماد دفعة ذهبية</button>` : "")}
     <div class="card" style="margin-bottom:14px"><div class="actions" style="align-items:end">
       <label class="field" style="margin:0">الصنف<select id="golden-item">${rows.map(row => `<option value="${esc(row.itemId)}" ${row.itemId === selected?.itemId ? "selected" : ""}>${esc(row.item)}</option>`).join("")}</select></label>
-      <span class="tiny muted">المقارنة بنفس نسخة الوصفة وكمية ضمن ±20%.</span>
+      <span class="tiny muted">المقارنة بنفس نسخة الوصفة وكمية ضمن ±${integer(20)}%.</span>
     </div></div>
     ${!selected?.golden ? empty(`لا دفعة ذهبية معتمدة لصنف ${selected?.item ?? ""}.`, "اعتمد دفعة مراجعة أو مقفلة بلا حجز لتكون المرجع.") : `
       <div class="kpis" style="margin-bottom:14px">
@@ -310,7 +312,7 @@ export async function renderGolden(target, ctx) {
       </div>
       <div class="grid side">
         <div class="stack">
-          <div class="card"><div class="card-title"><h2>تشغيلات قابلة للمقارنة</h2><span class="tiny muted">${selected.comparableBatches.length} تشغيلة</span></div>
+          <div class="card"><div class="card-title"><h2>تشغيلات قابلة للمقارنة</h2><span class="tiny muted">${integer(selected.comparableBatches.length)} تشغيلة</span></div>
             ${selected.comparableBatches.length ? `<div class="table-wrap"><table><thead><tr><th>الدفعة</th><th>العائد</th><th>الفرق</th><th>الهدر</th><th>طاقة/1000</th><th>تكلفة الكرتونة</th><th>مقارنة</th></tr></thead>
               <tbody>${selected.comparableBatches.map(row => `<tr><td class="mono small">${esc(row.code)}</td>
                 <td class="numeric">${decimal(row.yieldPct)}%</td>
@@ -344,7 +346,7 @@ export async function renderGolden(target, ctx) {
   document.getElementById("golden-designate")?.addEventListener("click", async () => {
     const batches = (await api("/api/batches")).filter(batch => ["reviewed", "closed"].includes(batch.status));
     openModal({title: "اعتماد دفعة ذهبية", submitLabel: "اعتماد", wide: true,
-      hint: "يشترط دفعة مراجعة/مقفلة بلا حجز، وسببًا موثقًا لا يقل عن 12 محرفًا.",
+      hint: `يشترط دفعة مراجعة/مقفلة بلا حجز، وسببًا موثقًا لا يقل عن ${integer(12)} محرفًا.`,
       body: `${field("الدفعة", "batchId", {required: true,
         options: batches.map(batch => [batch.id, `${batch.code} · ${batch.item_name}`])})}
         ${field("سبب الاختيار", "reason", {type: "textarea", required: true, help: "مثال: أعلى عائد مطابق مع هدر أدنى في نفس نسخة الوصفة."})}`,
@@ -366,7 +368,7 @@ export async function renderForecast(target) {
   target.innerHTML = `
     ${pageHeader("الصيانة التنبؤية", "ترتيب مخاطر المعدات من الأعطال والتوقفات والعمر والتغطية الوقائية، مع تصريح بحدود البيانات",
       `<label class="field" style="margin:0">نافذة السجل
-        <select id="forecast-days">${[30, 90, 180].map(value => `<option value="${value}" ${value === days ? "selected" : ""}>${value} يوم</option>`).join("")}</select>
+        <select id="forecast-days">${[30, 90, 180].map(value => `<option value="${value}" ${value === days ? "selected" : ""}>${integer(value)} يوم</option>`).join("")}</select>
       </label>`)}
     <div class="kpis" style="margin-bottom:14px">
       <div class="kpi danger"><div class="label">خطر حرج</div><div class="value">${integer(data.summary.critical)}</div><div class="hint">يفضل إيقاف في أول نافذة</div></div>
@@ -374,17 +376,17 @@ export async function renderForecast(target) {
       <div class="kpi brand"><div class="label">معدات مرصودة</div><div class="value">${integer(data.summary.total)}</div><div class="hint">آخر ${integer(data.windowDays)} يومًا</div></div>
       <div class="kpi neutral"><div class="label">بيانات غير كافية</div><div class="value">${integer(data.summary.insufficientData)}</div><div class="hint">لا سجل أعطال كافٍ</div></div>
     </div>
-    <div class="card"><div class="card-title"><h2>ترتيب المخاطر</h2><span class="tiny muted">درجة نسبية 0–100</span></div>
+    <div class="card"><div class="card-title"><h2>ترتيب المخاطر</h2><span class="tiny muted">درجة نسبية ${integer(0)}–${integer(100)}</span></div>
       ${data.equipment.length ? `<div class="table-wrap"><table><thead><tr><th>المعدة</th><th>الخط</th><th>الخطر</th><th>الدرجة</th><th>الدليل</th><th>النافذة</th><th>التوصية</th></tr></thead>
         <tbody>${data.equipment.map(row => `<tr>
           <td><strong>${esc(row.name)}</strong><div class="tiny muted mono">${esc(row.equipment)} · ${esc(row.machineCode)}</div></td>
           <td>${esc(row.line)}</td>
           <td>${badge(riskTones[row.riskLevel] ?? "neutral", riskLabels[row.riskLevel] ?? row.riskLevel)}</td>
-          <td style="min-width:110px"><div class="spread"><strong class="numeric">${row.riskScore}</strong><div style="flex:1;min-width:60px">${progress(row.riskScore / 100)}</div></div></td>
-          <td class="tiny">أعطال ${row.evidence.failures90} · توقف ${decimal(row.evidence.downtimeHours90)} س
-            ${row.evidence.daysSincePreventive === null ? " · لا صيانة وقائية مسجلة" : ` · وقائية قبل ${row.evidence.daysSincePreventive} يومًا`}
+          <td style="min-width:110px"><div class="spread"><strong class="numeric">${decimal(row.riskScore)}</strong><div style="flex:1;min-width:60px">${progress(row.riskScore / 100)}</div></div></td>
+          <td class="tiny">أعطال ${integer(row.evidence.failures90)} · توقف ${decimal(row.evidence.downtimeHours90)} س
+            ${row.evidence.daysSincePreventive === null ? " · لا صيانة وقائية مسجلة" : ` · وقائية قبل ${integer(row.evidence.daysSincePreventive)} يومًا`}
             ${row.evidence.openCorrective ? `<div class="muted">أمر مفتوح ${esc(row.evidence.openCorrective.code)}</div>` : ""}</td>
-          <td class="small">خلال ${row.recommendedWindowDays} يومًا</td>
+          <td class="small">خلال ${integer(row.recommendedWindowDays)} يومًا</td>
           <td class="small">${esc(row.recommendation)}<div class="tiny muted">${esc(row.dataQuality)}</div></td>
         </tr>`).join("")}</tbody></table></div>` : empty("لا معدات مسجلة.")}
       <div class="hintbox" style="margin-top:10px">${esc(data.note)}</div>
