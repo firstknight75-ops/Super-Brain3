@@ -19,6 +19,14 @@ export const at = iso => iso ? arabicTime.format(new Date(iso)) : "—";
 export const shortDay = iso => iso ? String(iso).slice(0, 10) : "—";
 export const minuteSpan = value => value === null || value === undefined ? "—" : `${integer(value)} د`;
 
+// Units stay readable inside Arabic sentences instead of leaking ERP codes.
+const UOM_LABELS = {piece: "وحدة", pcs: "وحدة", unit: "وحدة", g: "غ", kg: "كغ", mg: "ملغ",
+  l: "ل", ml: "مل", carton: "كرتونة", pack: "عبوة", box: "علبة", bag: "كيس"};
+export const uomLabel = value => {
+  if (value === null || value === undefined || value === "") return "وحدة";
+  return UOM_LABELS[String(value).toLowerCase()] ?? String(value);
+};
+
 export const STATUS_LABELS = {
   prepared: "تجهيز", running: "قيد التشغيل", paused: "متوقفة", finished: "منتهية", reviewed: "مراجعة", closed: "مقفلة", merged: "مدموجة",
   open: "مفتوح", held: "محجوزة", released: "مُفرج عنها", pass: "ناجح", fail: "فاشل",

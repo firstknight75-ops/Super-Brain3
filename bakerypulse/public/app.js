@@ -1,6 +1,6 @@
 import {api, store, go, can, submitEvent, flushOfflineQueue, offlineCount, offlineEvents} from "./store.js";
 import {esc, money, integer, decimal, pct, at, shortDay, badge, toast, openModal, closeModal,
-  field, empty, pageHeader, progress, detailRow, signed} from "./ui.js";
+  field, empty, pageHeader, progress, detailRow, signed, uomLabel} from "./ui.js";
 import {renderQuality, renderInventory, renderMaintenance, renderCosting, renderCases, renderCase, renderStrategy,
   renderAccess, renderImport} from "./pages.js";
 import {renderSchedule, renderProfitability, renderSpc, renderGolden, renderForecast} from "./insights.js";
@@ -594,8 +594,8 @@ function splitMergeCard(batch, lineage) {
       <div class="actions">
         ${hasLineage ? badge(lineage.balanced ? "ok" : "danger",
           lineage.balanced ? "الكميات متوازنة" : "اختلال في الكميات") : ""}
-        ${editable ? `<button class="btn sm" id="split-batch">تقسيم الدفعة</button>
-          <button class="btn sm" id="merge-batch">دمج دفعات</button>` : ""}
+        ${editable ? `<button class="btn" id="split-batch">تقسيم الدفعة</button>
+          <button class="btn" id="merge-batch">دمج دفعات</button>` : ""}
       </div></div>
     ${editable
       ? `<div class="hintbox" style="margin-bottom:10px">التقسيم والدمج متاحان قبل بدء التشغيل فقط؛ تسجيل أي مادة أو إنتاج أو فحص يُقفلهما للحفاظ على دقة التتبع.</div>`
@@ -616,12 +616,13 @@ function splitBatchModal(batch) {
   const planned = Number(batch.planned_qty);
   let parts = 2;
   const partRow = (index, value = "") => `<label class="field">${index === 1
-      ? `الجزء الأول (يبقى في ${esc(batch.code)})` : `الجزء ${integer(index)}`}
+      ? "الجزء الأول (يبقى في هذه الدفعة)" : `الجزء ${integer(index)}`}
       <input name="qty${index}" type="number" min="0.001" step="any" required data-part="${index}" value="${value}" /></label>`;
   const form = openModal({title: `تقسيم الدفعة — ${batch.code}`, submitLabel: "تنفيذ التقسيم", wide: true,
-    hint: `الكمية المخططة ${integer(planned)} ${batch.item_uom ?? "وحدة"}. مجموع الأجزاء يجب أن يساويها تمامًا، والجزء الأول يبقى في الدفعة الأصلية.`,
-    body: `<div class="hintbox" style="margin-bottom:10px">الأجزاء الأخرى تُنشأ كدفعات جديدة برموز ${esc(batch.code)}-S1، ${esc(batch.code)}-S2 …
-        وتبقى مرتبطة بالأصل في سجل التتبع.</div>
+    hint: `الكمية المخططة ${integer(planned)} ${uomLabel(batch.item_uom)} · مجموع الأجزاء يجب أن يساويها تمامًا، والجزء الأول يبقى في الدفعة الأصلية.`,
+    body: `        <div class="hintbox" style="margin-bottom:10px">الأجزاء الأخرى تُنشأ كدفعات جديدة برموز
+        <span class="mono" style="white-space:nowrap">${esc(batch.code)}-S1</span>،
+        <span class="mono" style="white-space:nowrap">${esc(batch.code)}-S2</span> … وتبقى مرتبطة بالأصل في سجل التتبع.</div>
       <div class="form-grid" id="split-parts">${partRow(1, planned)}${partRow(2)}</div>
       <div class="row" style="margin-top:10px;align-items:center">
         <button type="button" class="btn sm" id="split-add">إضافة جزء</button>
@@ -673,9 +674,9 @@ async function mergeBatchModal(batch) {
     hint: "الدمج يجمع كميات الدفعات المجهزة على نفس الأمر والخط والوردية ونسخة الوصفة، وتُحفظ المصادر بحالة «مدموجة» في سجل التتبع.",
     body: `<div class="hintbox" style="margin-bottom:10px">الدفعة الحالية ${esc(batch.code)} مشمولة في الدمج بمقدار ${integer(batch.planned_qty)} وحدة.</div>
       <div class="table-wrap"><table>
-        <thead><tr><th>تضمين</th><th>الدفعة</th><th>الصنف</th><th>المخطط</th></tr></thead>
+        <thead><tr><th style="width:52px">تضمين</th><th>الدفعة</th><th>الصنف</th><th>المخطط</th></tr></thead>
         <tbody>${candidates.map(row => `<tr>
-          <td><input type="checkbox" name="batch_${esc(row.id)}" value="${esc(row.id)}" aria-label="تضمين ${esc(row.code)}" /></td>
+          <td style="width:52px"><input type="checkbox" name="batch_${esc(row.id)}" value="${esc(row.id)}" aria-label="تضمين ${esc(row.code)}" /></td>
           <td class="mono">${esc(row.code)}</td><td>${esc(row.item_name)}</td>
           <td class="numeric">${integer(row.planned_qty)}</td></tr>`).join("")}</tbody></table></div>
       ${field("الدفعة الهدف (تبقى وتستقبل الكميات)", "targetId", {required: true,
@@ -707,7 +708,7 @@ function batchOverview(batch) {
       <div class="card"><div class="card-title"><h2>بيانات الدفعة</h2></div>
         <dl class="kv">
           <dt>أمر التصنيع</dt><dd class="mono">${esc(batch.work_order_code)}</dd>
-          <dt>الكمية المخططة</dt><dd>${integer(batch.planned_qty)} ${esc(batch.item_uom)}</dd>
+          <dt>الكمية المخططة</dt><dd>${integer(batch.planned_qty)} ${esc(uomLabel(batch.item_uom))}</dd>
           <dt>الوصفة السارية</dt><dd>${esc(batch.recipe_code)} · إصدار ${batch.recipe_version} (${shortDay(batch.recipe_approved_at)})</dd>
           <dt>الخط والوردية</dt><dd>${esc(batch.line_name)} · ${esc(batch.shift_name)}</dd>
           <dt>البدء</dt><dd>${at(batch.started_at)}</dd>
