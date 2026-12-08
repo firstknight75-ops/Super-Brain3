@@ -13,7 +13,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, {method = "GET", body} = {}) {
+export async function api(path, {method = "GET", body, timeoutMs = 12_000} = {}) {
   let response;
   try {
     response = await fetch(path, {
@@ -24,6 +24,7 @@ export async function api(path, {method = "GET", body} = {}) {
         ...(method !== "GET" ? {"x-bp-request": "1"} : {}),
       },
       ...(body ? {body: JSON.stringify(body)} : {}),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new ApiError("تعذّر الوصول إلى الخادم. تحقق من الاتصال بالشبكة المحلية.", {code: "NETWORK"});
@@ -67,12 +68,14 @@ export function offlineCount() {
 }
 
 /** Record a floor event through the idempotent device-events endpoint. */
+const unavailable = error => error.code === "NETWORK" || [502, 503, 504].includes(error.status);
+
 export async function submitEvent(kind, payload, occurredAt = new Date().toISOString()) {
   const event = {clientEventId: crypto.randomUUID(), kind, payload, occurredAt};
   try {
-    return await api("/api/sync/events", {method: "POST", body: {deviceId: deviceId(), events: [event]}});
+    return await api("/api/sync/events", {method: "POST", body: {deviceId: deviceId(), events: [event]}, timeoutMs: 6000});
   } catch (error) {
-    if (error.code !== "NETWORK") throw error;
+    if (!unavailable(error)) throw error;
     const events = queuedEvents();
     events.push(event);
     saveQueue(events);
@@ -88,7 +91,7 @@ export async function flushOfflineQueue() {
   try {
     result = await api("/api/sync/events", {method: "POST", body: {deviceId: deviceId(), events}});
   } catch (error) {
-    if (error.code === "NETWORK") return {accepted: 0, duplicates: 0, rejected: 0, errors: [], pending: events.length};
+    if (unavailable(error)) return {accepted: 0, duplicates: 0, rejected: 0, errors: [], pending: events.length};
     throw error;
   }
   saveQueue([]);

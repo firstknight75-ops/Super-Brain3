@@ -123,7 +123,7 @@ export function field(label, name, options = {}) {
   return `<label class="field">${esc(label)}
     <input name="${name}" type="${type}" value="${esc(value)}" ${required ? "required" : ""}
       ${min !== undefined ? `min="${min}"` : ""} ${max !== undefined ? `max="${max}"` : ""}
-      ${step !== undefined ? `step="${step}"` : ""} placeholder="${esc(placeholder)}" />
+      ${step !== undefined || type === "number" ? `step="${step ?? "any"}"` : ""} placeholder="${esc(placeholder)}" />
     ${help ? `<small>${esc(help)}</small>` : ""}
   </label>`;
 }
