@@ -1,0 +1,5 @@
+itemCode,itemName,category,uom,standardCost,supplierCode,lotCode,receivedAt,expiry,qty,poRef
+FLOUR,طحين فاخر,material,kg,1250,SUP-MILL,LOT-FL-2701,2026-12-08,2027-06-30,4000,PO-SAMPLE-01
+BUTTER,زبدة طبيعية,material,kg,9400,SUP-DAIRY,LOT-BT-2701,2026-12-08,2027-01-20,800,PO-SAMPLE-02
+CARTON,كرتونة تغليف ٤٠غ,packaging,piece,360,SUP-PACK,LOT-CT-2701,2026-12-08,2028-01-01,60000,PO-SAMPLE-03
+WRAP,غلاف بوبي,packaging,piece,6.2,SUP-PACK,LOT-WR-2701,2026-12-08,2028-01-01,80000,PO-SAMPLE-04

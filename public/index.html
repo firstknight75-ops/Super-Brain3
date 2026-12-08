@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f3d38" />
+  <title>BakeryPulse — نبض المعمل</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f3d38'/%3E%3Cpath d='M12 40c0-9 7-16 16-16h8c9 0 16 7 16 16v6H12z' fill='%23e8b86a'/%3E%3Ccircle cx='24' cy='28' r='3' fill='%230f3d38'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form class="login-card" id="login-form" autocomplete="on">
+      <div class="login-brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64"><path d="M8 44c0-11 8-19 19-19h10c11 0 19 8 19 19v6H8z" fill="currentColor" opacity=".9"/><circle cx="24" cy="33" r="3" fill="#0f3d38"/><path d="M22 50h20M18 56h28" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+        </span>
+        <div>
+          <strong>BakeryPulse</strong>
+          <p>منظومة تشغيل وقرار لمعمل البسكويت والويفر والكرواسون</p>
+        </div>
+      </div>
+      <label>اسم المستخدم
+        <input name="username" id="login-username" required autocomplete="username" placeholder="gm" />
+      </label>
+      <label>كلمة المرور
+        <input name="password" id="login-password" type="password" required autocomplete="current-password" placeholder="••••••••" />
+      </label>
+      <button class="btn primary block" type="submit">دخول إلى المعمل</button>
+      <div class="login-error" id="login-error" role="alert"></div>
+      <div class="demo-accounts">
+        <span>حسابات العرض (كلمة المرور <code>BakeryPulse!1</code>):</span>
+        <div id="demo-chips" class="chips"></div>
+      </div>
+    </form>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64"><path d="M8 44c0-11 8-19 19-19h10c11 0 19 8 19 19v6H8z" fill="currentColor"/><circle cx="24" cy="33" r="3" fill="#0f3d38"/><path d="M22 50h20M18 56h28" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+        </span>
+        <div><strong>BakeryPulse</strong><small id="site-name">—</small></div>
+      </div>
+      <nav id="nav" aria-label="التنقل الرئيسي"></nav>
+      <div class="sidebar-foot">
+        <div class="sync-pill" id="sync-pill" title="حالة المزامنة">جارٍ فحص المزامنة…</div>
+        <div class="user-pill">
+          <span class="avatar" id="user-initial">؟</span>
+          <div><strong id="user-name">—</strong><small id="user-role">—</small></div>
+          <button class="icon-btn" id="logout" title="تسجيل الخروج" aria-label="تسجيل الخروج">خروج</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn menu" id="menu-toggle" aria-label="القائمة">☰</button>
+        <div class="crumb" id="crumb"><h1>نبض المعمل</h1></div>
+        <div class="top-actions">
+          <span class="pill" id="factory-clock"></span>
+          <span class="pill subtle" id="role-badge"></span>
+        </div>
+      </header>
+      <main id="view" class="view" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
