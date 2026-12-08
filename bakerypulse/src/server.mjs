@@ -1,0 +1,513 @@
+import {createServer} from "node:http";
+import {readFile, stat} from "node:fs/promises";
+import {extname, join, normalize, resolve} from "node:path";
+import {randomUUID} from "node:crypto";
+import {fileURLToPath} from "node:url";
+import {openDb, one, many, count, getMeta, parse} from "./db.mjs";
+import {config} from "./config.mjs";
+import {authenticate, audit, createUser, listUsers, login, logout, requirePermission,
+  can, ROLE_LABELS, PERMISSION_LABELS, userView} from "./lib/auth.mjs";
+import {HttpError, forbidden, notFound, bad} from "./lib/errors.mjs";
+import {nowIso, today, addDays} from "./lib/time.mjs";
+import {seed} from "./seed.mjs";
+import {createBatch, getBatch, listBatches, listWorkOrders, readiness, recordCorrection, recordDowntime,
+  recordMaterial, recordOutput, recordReprocess, traceBackward, traceForward, transitionBatch, writeCost,
+  currentRecipeVersion} from "./services/execution.mjs";
+import {qualityDashboard, recordCheck, placeHold, releaseHold, openRecall, recallDetail,
+  recordRecallRecovery, closeRecall, allergies, requireCheckedBeforeRelease, specsFor} from "./services/quality.mjs";
+import {inventoryView, suppliersScorecard, substitutes, shortageImpact, maintenanceView,
+  createMaintenanceOrder, closeMaintenanceOrder, energyView, recordEnergy} from "./services/warehouse.mjs";
+import {latestCost, verifyCost} from "./lib/costing.mjs";
+import {reconciliation, listSubmissions, retrySubmission, submitActual, syncHold, erpAdapter} from "./services/erp.mjs";
+import {IMPORT_KINDS, prepare, commit, importHistory} from "./services/importer.mjs";
+import {detectBatchDeviations, flushOutbox, getCase, health as brainHealth, impactPreview,
+  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail} from "./services/brain.mjs";
+import {alternatives, storeScenarioRow} from "./services/scenarios.mjs";
+import {strategyView, createObjective, createKeyResult, createInitiative, setAttribution, decisionTrace} from "./services/strategy.mjs";
+import {kpis, byLine, pulse, costSummary, profitability, dashboardFilters} from "./services/analytics.mjs";
+import {ingestEvents, deviceStatus} from "./services/sync.mjs";
+
+const PUBLIC_DIR = resolve(config.root, "public");
+const CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2"};
+
+class Router {
+  constructor() { this.routes = []; }
+  add(method, pattern, permission, handler) {
+    this.routes.push({method, parts: pattern.split("/").filter(Boolean), permission, handler});
+    return this;
+  }
+  match(method, pathname) {
+    const parts = pathname.split("/").filter(Boolean);
+    for (const route of this.routes) {
+      if (route.method !== method || route.parts.length !== parts.length) continue;
+      const params = {};
+      let ok = true;
+      for (let index = 0; index < parts.length; index++) {
+        const expected = route.parts[index];
+        if (expected.startsWith(":")) params[expected.slice(1)] = decodeURIComponent(parts[index]);
+        else if (expected !== parts[index]) { ok = false; break; }
+      }
+      if (ok) return {route, params};
+    }
+    return null;
+  }
+}
+
+function routes() {
+  const router = new Router();
+  const r = (method, path, permission, handler) => router.add(method, path, permission, handler);
+
+  r("GET", "/api/health", null, () => ({ok: true, at: nowIso(), currency: config.currency, timezone: config.timezone}));
+
+  r("POST", "/api/auth/logout", null, ({db, token}) => { logout(db, token); return {ok: true}; });
+  r("GET", "/api/auth/me", null, ({user, db}) => userView(db, {id: user.id, ...user}));
+
+  r("GET", "/api/bootstrap", null, ({db, user}) => ({
+    user,
+    site: one(db, "SELECT * FROM sites LIMIT 1"),
+    lines: many(db, "SELECT * FROM lines ORDER BY code"),
+    stages: many(db, "SELECT * FROM stages ORDER BY line_id, seq"),
+    shifts: many(db, "SELECT * FROM shifts ORDER BY start_min"),
+    machines: many(db, "SELECT id, line_id, code, name, kind, criticality FROM machines ORDER BY line_id, code"),
+    recipes: many(db, `SELECT r.id, r.code, r.name, r.item_id, rv.id AS version_id, rv.version, rv.status,
+        rv.units_per_carton, rv.approved_at FROM recipes r LEFT JOIN recipe_versions rv ON rv.recipe_id=r.id
+        AND rv.version=(SELECT MAX(version) FROM recipe_versions x WHERE x.recipe_id=r.id)`),
+    roles: ROLE_LABELS, permissions: PERMISSION_LABELS,
+    importKinds: Object.fromEntries(Object.entries(IMPORT_KINDS).map(([key, value]) => [key,
+      {label: value.label, hint: value.hint, fields: value.fields}])),
+    integration: {
+      erp: {adapter: erpAdapter().name, baseUrlConfigured: Boolean(config.erp.baseUrl)},
+      superBrain: brainConfigured(),
+      seeded: getMeta(db, "seeded") === "1",
+    },
+    today: today(),
+  }));
+
+  r("GET", "/api/pulse", "batch.read", ({db, user}) => pulse(db, user));
+  r("GET", "/api/plan", "plan.read", ({db, user, query}) => {
+    const from = query.from ?? addDays(today(), -2);
+    const to = query.to ?? addDays(today(), 7);
+    const orders = listWorkOrders(db, {from, to, user});
+    return {from, to, orders,
+      plans: many(db, "SELECT * FROM production_plans WHERE plan_date BETWEEN ? AND ? ORDER BY plan_date", from, to),
+      readiness: query.ready === "1" ? orders.map(order => {
+        try {
+          return {workOrder: order.code, ...readiness(db, {workOrderId: order.id,
+            plannedQty: Math.max(1, Number(order.qty_planned) - Number(order.batched_qty))})};
+        } catch (error) { return {workOrder: order.code, ready: false, blockers: [{code: "ERROR", label: error.message}]}; }
+      }) : undefined};
+  });
+  r("GET", "/api/work-orders/:id/readiness", "plan.read", ({db, params, query}) => {
+    const order = one(db, "SELECT * FROM work_orders WHERE id=?", params.id);
+    if (!order) throw notFound("أمر التصنيع غير موجود.");
+    return readiness(db, {workOrderId: order.id, plannedQty: Number(query.qty ?? order.qty_planned)});
+  });
+
+  r("GET", "/api/batches", "batch.read", ({db, user, query}) =>
+    listBatches(db, {lineId: query.lineId, status: query.status, from: query.from, to: query.to, user}));
+  r("POST", "/api/batches", "batch.create", ({db, body, user, requestId}) =>
+    createBatch(db, {workOrderId: body.workOrderId, lineId: body.lineId, shiftId: body.shiftId,
+      recipeVersionId: body.recipeVersionId, plannedQty: body.plannedQty, note: body.note,
+      overrideReason: body.overrideReason, user, requestId}));
+  r("GET", "/api/batches/:id", "batch.read", ({db, params, user}) => {
+    const batch = getBatch(db, params.id, user);
+    const deviations = many(db, "SELECT * FROM deviations WHERE batch_id=? ORDER BY created_at DESC", batch.id)
+      .map(row => ({...row, case: one(db, "SELECT sb_case_id, stage FROM sb_cases WHERE batch_id=?", batch.id) ?? null}));
+    return {...batch, deviations};
+  });
+  const transitionPermissions = {start: "batch.execute", pause: "batch.execute", resume: "batch.execute",
+    finish: "batch.finish", review: "batch.finish", close: "batch.close", reopen: "batch.close"};
+  r("POST", "/api/batches/:id/transition", null, ({db, params, body, user, requestId}) => {
+    const permission = transitionPermissions[body.action];
+    if (!permission) throw bad("إجراء حالة غير معروف.");
+    requirePermission(user, permission);
+    return transitionBatch(db, {id: params.id, action: body.action, expectedVersion: body.version,
+      note: body.note, evidence: body.evidence, user, requestId});
+  });
+  const materialPermission = {issue: "material.issue", consume: "material.consume", return: "material.return"};
+  r("POST", "/api/batches/:id/materials", null, ({db, params, body, user, requestId}) => {
+    requirePermission(user, materialPermission[body.kind] ?? "material.consume");
+    return recordMaterial(db, {batchId: params.id, itemId: body.itemId, lotId: body.lotId, lotCode: body.lotCode,
+      stageId: body.stageId, kind: body.kind, qty: body.qty, uom: body.uom, occurredAt: body.occurredAt,
+      scannedCode: body.scannedCode, user, requestId});
+  });
+  r("POST", "/api/batches/:id/outputs", "output.record", ({db, params, body, user, requestId}) =>
+    recordOutput(db, {batchId: params.id, stageId: body.stageId, kind: body.kind, qty: body.qty,
+      reasonCode: body.reasonCode, traceLevel: body.traceLevel, occurredAt: body.occurredAt,
+      cartons: body.cartons, user, requestId}));
+  r("POST", "/api/batches/:id/downtime", "downtime.record", ({db, params, body, user, requestId}) =>
+    recordDowntime(db, {batchId: params.id, machineId: body.machineId, stageId: body.stageId,
+      reasonCode: body.reasonCode, startedAt: body.startedAt, endedAt: body.endedAt,
+      maintenanceOrderId: body.maintenanceOrderId, user, requestId}));
+  r("POST", "/api/batches/:id/corrections", null, ({db, params, body, user, requestId}) => {
+    // A closed batch is corrected by finance/executive/admin (recordCorrection enforces
+    // the same rule); other roles keep the operational close permission.
+    if (!["finance", "executive", "admin"].includes(user.role)) requirePermission(user, "batch.close");
+    return recordCorrection(db, {batchId: params.id, target: body.target, qtyDelta: body.qtyDelta,
+      reason: body.reason, stageId: body.stageId, user, requestId});
+  });
+  r("POST", "/api/batches/:id/reprocess", "batch.execute", ({db, params, body, user, requestId}) =>
+    recordReprocess(db, {fromBatchId: params.id, toBatchId: body.toBatchId, qty: body.qty, user, requestId}));
+  r("POST", "/api/batches/:id/cost/recompute", "batch.finish", ({db, params, body, user, requestId}) => {
+    const cost = writeCost(db, params.id, user, {reason: body.reason});
+    return cost;
+  });
+  r("POST", "/api/batches/:id/cost/verify", "cost.verify", ({db, params, body, user, requestId}) => {
+    const row = verifyCost(db, params.id, {user, note: body.note});
+    audit(db, {user, action: "cost.verify", entity: "batch", entityId: params.id,
+      detail: {version: row.version, note: body.note}, requestId});
+    return latestCost(db, params.id);
+  });
+  r("GET", "/api/batches/:id/cost", "cost.read", ({db, params}) => {
+    const cost = latestCost(db, params.id);
+    if (!cost) throw notFound("لا توجد تكلفة محسوبة.");
+    return cost;
+  });
+
+  r("POST", "/api/batches/:id/quality-check", "quality.check", ({db, params, body, user, requestId}) =>
+    recordCheck(db, {batchId: params.id, stageId: body.stageId, specId: body.specId, parameter: body.parameter,
+      value: body.value, unit: body.unit, result: body.result, evidenceRef: body.evidenceRef,
+      note: body.note, checkedAt: body.checkedAt, user, requestId}));
+  r("GET", "/api/quality/specs", "quality.check", ({db, query}) =>
+    specsFor(db, {itemId: query.itemId, stageId: query.stageId}));
+  r("POST", "/api/batches/:id/holds", "quality.hold", async ({db, params, body, user, requestId}) => {
+    const hold = placeHold(db, {batchId: params.id, qty: body.qty, reasonCode: body.reasonCode,
+      note: body.note, user, requestId});
+    let erp;
+    try { erp = await syncHold(db, {batchId: params.id, holdId: hold.id, action: "hold", user, requestId}); }
+    catch (error) { erp = {status: "pending_send", error: error.message}; }
+    return {...hold, erp};
+  });
+  r("POST", "/api/holds/:id/release", "quality.release", async ({db, params, body, user, requestId}) => {
+    const hold = one(db, "SELECT * FROM batch_holds WHERE id=?", params.id);
+    if (!hold) throw notFound("الحجز غير موجود.");
+    requireCheckedBeforeRelease(db, hold.batch_id);
+    const released = releaseHold(db, {holdId: params.id, note: body.note, evidence: body.evidence,
+      approveConflict: body.approveConflict, user, requestId});
+    const cost = writeCost(db, hold.batch_id, user, {reason: body.note});
+    let erp;
+    try { erp = await syncHold(db, {batchId: hold.batch_id, holdId: hold.id, action: "release", user, requestId}); }
+    catch (error) { erp = {status: "pending_send", error: error.message}; }
+    return {...released, erp, cost: {status: cost.status, costPerCarton: cost.costPerCarton}};
+  });
+  r("GET", "/api/quality", "batch.read", ({db, user}) => qualityDashboard(db, user));
+  r("GET", "/api/quality/allergens", "batch.read", ({db}) => allergies(db));
+
+  r("GET", "/api/trace/forward", "trace.read", ({db, query, user}) => traceForward(db, query.lot, user));
+  r("GET", "/api/trace/backward", "trace.read", ({db, query, user}) => traceBackward(db, query.code, user));
+  r("GET", "/api/recalls", "trace.read", ({db}) => many(db, "SELECT * FROM recall_exercises ORDER BY opened_at DESC"));
+  r("POST", "/api/recalls", "recall.manage", ({db, body, user, requestId}) =>
+    openRecall(db, {code: body.code, title: body.title, batchIds: body.batchIds, user, requestId}));
+  r("GET", "/api/recalls/:id", "trace.read", ({db, params}) => recallDetail(db, params.id));
+  r("POST", "/api/recalls/:id/recover", "recall.manage", ({db, body, user, requestId}) =>
+    recordRecallRecovery(db, {lineId: body.lineId, recovered: body.recovered, note: body.note, user, requestId}));
+  r("POST", "/api/recalls/:id/close", "recall.manage", ({db, params, body, user, requestId}) =>
+    closeRecall(db, {id: params.id, note: body.note, user, requestId}));
+
+  r("GET", "/api/inventory", "inventory.read", ({db, query}) => inventoryView(db, {lineId: query.lineId}));
+  r("GET", "/api/inventory/substitutes", "inventory.read", ({db, query}) => substitutes(db, query.itemId));
+  r("GET", "/api/inventory/impact", "inventory.read", ({db, query}) => shortageImpact(db, {days: Number(query.days ?? 7)}));
+  r("GET", "/api/suppliers", "supplier.read", ({db}) => suppliersScorecard(db));
+  r("GET", "/api/maintenance", "maintenance.read", ({db}) => maintenanceView(db));
+  r("POST", "/api/maintenance/orders", "maintenance.write", ({db, body, user, requestId}) =>
+    createMaintenanceOrder(db, {equipmentId: body.equipmentId, kind: body.kind, reason: body.reason,
+      batchId: body.batchId, cost: body.cost, user, requestId}));
+  r("POST", "/api/maintenance/orders/:id/close", "maintenance.write", ({db, params, body, user, requestId}) =>
+    closeMaintenanceOrder(db, {id: params.id, cost: body.cost, note: body.note, user, requestId}));
+  r("GET", "/api/energy", "maintenance.read", ({db}) => energyView(db));
+  r("POST", "/api/energy", "maintenance.write", ({db, body, user, requestId}) =>
+    recordEnergy(db, {lineId: body.lineId, batchId: body.batchId, kwh: body.kwh, source: body.source,
+      allocationBasis: body.allocationBasis, periodStart: body.periodStart, periodEnd: body.periodEnd,
+      user, requestId}));
+
+  r("GET", "/api/costing", "cost.read", ({db, query, user}) =>
+    costSummary(db, {from: query.from, to: query.to, lineId: query.lineId, user}));
+  r("GET", "/api/costing/profitability", "cost.read", ({db, query}) =>
+    profitability(db, {from: query.from, to: query.to}));
+
+  r("GET", "/api/erp/submissions", "cost.read", ({db, query}) =>
+    listSubmissions(db, {status: query.status, batchId: query.batchId}));
+  r("POST", "/api/erp/submissions", "erp.submit", ({db, body, user, requestId}) =>
+    submitActual(db, {batchId: body.batchId, note: body.note, user, requestId}));
+  r("POST", "/api/erp/submissions/:id/retry", "erp.retry", ({db, params, body, user, requestId}) =>
+    retrySubmission(db, {id: params.id, note: body.note, user, requestId}));
+  r("GET", "/api/erp/reconciliation", "cost.read", ({db}) => reconciliation(db));
+
+  r("GET", "/api/imports", "import.data", ({db}) => importHistory(db));
+  r("POST", "/api/imports/preview", "import.data", ({db, body}) =>
+    prepare(db, {kind: body.kind, csvText: body.csvText, fileName: body.fileName, mapping: body.mapping}));
+  r("POST", "/api/imports/commit", "import.data", ({db, body, user, requestId}) =>
+    commit(db, {kind: body.kind, csvText: body.csvText, fileName: body.fileName, mapping: body.mapping,
+      token: body.token, user, requestId}));
+
+  r("GET", "/api/deviations", "decision.read", ({db}) =>
+    many(db, `SELECT d.*, b.code AS batch_code, sc.sb_case_id, sc.stage FROM deviations d
+      JOIN batches b ON b.id=d.batch_id LEFT JOIN sb_cases sc ON sc.batch_id=d.batch_id
+      ORDER BY d.created_at DESC LIMIT 100`));
+  r("POST", "/api/batches/:id/deviations/detect", "decision.read", async ({db, params, user, requestId}) => {
+    const detected = detectBatchDeviations(db, {batchId: params.id, user, requestId});
+    let sync = null;
+    if (detected.length && config.brain.clientKey) {
+      try { sync = await flushOutbox(db, {user, requestId}); } catch (error) { sync = {error: error.message}; }
+    }
+    return {deviations: detected, sync};
+  });
+
+  r("GET", "/api/cases", "decision.read", ({db}) => listCases(db));
+  r("GET", "/api/cases/:id", "decision.read", ({db, params}) => getCase(db, params.id));
+  r("POST", "/api/cases/:id/refresh", "decision.read", async ({db, params, user, requestId}) => {
+    const view = await syncCase(db, params.id, {user});
+    audit(db, {user, action: "decision.refresh", entity: "sb_case", entityId: params.id, requestId});
+    return view;
+  });
+  r("POST", "/api/cases/:id/scenario", "decision.read", async ({db, params, body, user, requestId}) => {
+    const row = one(db, "SELECT * FROM decision_links WHERE sb_case_id=?", params.id);
+    if (!row) throw notFound("القضية غير مرتبطة محليًا.");
+    const plan = alternatives(db, {batchId: row.batch_id, caseId: params.id});
+    let engine;
+    try {
+      const {attemptScenario} = await import("./services/brain.mjs");
+      engine = await attemptScenario(db, {caseId: params.id, batchId: row.batch_id});
+    } catch (error) {
+      engine = {available: false, error: error.message, code: error.code};
+    }
+    const scenario = {...plan, superBrainEngine: engine, selectedIndex: body.selectedIndex ?? null};
+    storeScenarioRow(db, {rowId: row.id, scenario, user});
+    audit(db, {user, action: "decision.scenario", entity: "sb_case", entityId: params.id,
+      detail: {engine: scenario.engine, selected: scenario.selected?.name, superBrain: engine?.available ?? false}, requestId});
+    return scenario;
+  });
+  const commandPermissions = {approve: "decision.approve", reject: "decision.approve", change: "decision.approve",
+    assign: "decision.approve", proof: "decision.execute", measure: "decision.measure", retry: "decision.measure"};
+  r("POST", "/api/cases/:id/command", null, ({db, params, body, user, requestId}) => {
+    const permission = commandPermissions[body.action];
+    if (!permission) throw bad("إجراء قرار غير معروف.");
+    requirePermission(user, permission);
+    return brainCommand(db, {caseId: params.id, action: body.action, payload: body, user, requestId});
+  });
+  r("GET", "/api/cases/:id/impact-preview", "decision.measure", ({db, params}) => impactPreview(db, {caseId: params.id}));
+  r("POST", "/api/cases/:id/link", "decision.approve", ({db, params, body, user, requestId}) =>
+    linkCase(db, {caseId: params.id, initiativeId: body.initiativeId, keyResultId: body.keyResultId, user, requestId}));
+  r("GET", "/api/cases/:id/trace", "decision.read", ({db, params}) => decisionTrace(db, params.id));
+
+  r("GET", "/api/strategy", "strategy.read", ({db}) => strategyView(db));
+  r("POST", "/api/strategy/objectives", "strategy.write", ({db, body, user, requestId}) =>
+    createObjective(db, {code: body.code, title: body.title, description: body.description,
+      periodStart: body.periodStart, periodEnd: body.periodEnd, owner: body.owner, user, requestId}));
+  r("POST", "/api/strategy/krs", "strategy.write", ({db, body, user, requestId}) =>
+    createKeyResult(db, {objectiveId: body.objectiveId, code: body.code, name: body.name,
+      baseline: body.baseline, target: body.target, sourceMetric: body.sourceMetric, user, requestId}));
+  r("POST", "/api/strategy/initiatives", "strategy.write", ({db, body, user, requestId}) =>
+    createInitiative(db, {code: body.code, title: body.title, keyResultId: body.keyResultId,
+      budget: body.budget, owner: body.owner, user, requestId}));
+  r("POST", "/api/strategy/attribution", "strategy.write", ({db, body, user, requestId}) =>
+    setAttribution(db, {keyResultId: body.keyResultId, shares: body.shares, user, requestId}));
+
+  r("GET", "/api/kpis", "batch.read", ({db, query, user}) => ({
+    kpis: kpis(db, {from: query.from, to: query.to, lineId: query.lineId, shiftId: query.shiftId,
+      itemId: query.itemId, user}),
+    lines: byLine(db, {from: query.from, to: query.to, user}),
+    filters: dashboardFilters(db),
+  }));
+
+  r("GET", "/api/users", "users.manage", ({db}) => ({users: listUsers(db), roles: ROLE_LABELS,
+    permissions: PERMISSION_LABELS, brainRoleMap: config.brain.roleMap}));
+  r("POST", "/api/users", "users.manage", ({db, body, user, requestId}) => {
+    if (body.role === "executive" && user.role !== "executive") throw forbidden("إنشاء حساب إدارة من صلاحية الإدارة فقط.");
+    const id = createUser(db, {username: body.username, name: body.name, password: body.password,
+      role: body.role, siteId: body.siteId ?? user.siteId, lineIds: body.lineIds ?? []});
+    audit(db, {user, action: "users.create", entity: "user", entityId: id,
+      detail: {username: body.username, role: body.role, lineIds: body.lineIds ?? []}, requestId});
+    return {id};
+  });
+  r("GET", "/api/audit", "audit.read", ({db, query}) => many(db, `SELECT * FROM audit_log
+    ${query.entity ? "WHERE entity=?" : ""} ORDER BY at DESC LIMIT 200`, ...(query.entity ? [query.entity] : []))
+    .map(row => ({...row, detail: parse(row.detail, null)})));
+
+  r("GET", "/api/integration/status", "sync.read", async ({db}) => {
+    const brain = await brainHealth();
+    return {
+      erp: {adapter: erpAdapter().name, baseUrlConfigured: Boolean(config.erp.baseUrl)},
+      superBrain: {...brainConfigured(), health: brain},
+      outbox: {
+        pending: count(db, "SELECT COUNT(*) AS n FROM sb_outbox WHERE status='pending'"),
+        failed: count(db, "SELECT COUNT(*) AS n FROM sb_outbox WHERE status='failed'"),
+        sent: count(db, "SELECT COUNT(*) AS n FROM sb_outbox WHERE status='sent'"),
+        recent: many(db, "SELECT event_key, status, attempts, last_error, created_at, sent_at FROM sb_outbox ORDER BY created_at DESC LIMIT 10"),
+      },
+      erpQueue: {
+        rejected: count(db, "SELECT COUNT(*) AS n FROM erp_submissions WHERE status='rejected'"),
+        pending: count(db, "SELECT COUNT(*) AS n FROM erp_submissions WHERE status='pending_send'"),
+        accepted: count(db, "SELECT COUNT(*) AS n FROM erp_submissions WHERE status='accepted'"),
+      },
+    };
+  });
+  r("POST", "/api/integration/brain/sync", "integration.manage", async ({db, user, requestId}) =>
+    flushOutbox(db, {user, requestId}));
+  r("GET", "/api/sync/status", "sync.read", ({db, user}) => deviceStatus(db, user));
+  r("POST", "/api/sync/events", "sync.read", ({db, body, user, requestId}) =>
+    ingestEvents(db, {deviceId: body.deviceId, events: body.events, user, requestId}));
+
+  r("GET", "/api/summary/sample", "batch.read", ({db}) => {
+    const rows = many(db, `SELECT b.code, b.status, b.planned_qty, b.id FROM batches b`);
+    return rows.map(row => {
+      const cost = latestCost(db, row.id);
+      const deviation = one(db, "SELECT code, impact_amount, status FROM deviations WHERE batch_id=?", row.id);
+      const sbCase = one(db, "SELECT sb_case_id, stage FROM sb_cases WHERE batch_id=?", row.id);
+      return {batch: row.code, status: row.status, planned: row.planned_qty,
+        costStatus: cost?.status, cartons: cost?.cartons,
+        costPerCarton: cost?.cost_per_carton ?? cost?.costPerCarton,
+        variance: cost?.variance_total ?? cost?.varianceTotal, deviation, case: sbCase ?? null};
+    });
+  });
+
+  r("GET", "/api/master/items", "batch.read", ({db, query}) => many(db, `SELECT * FROM items
+    ${query.category ? "WHERE category=?" : ""} ORDER BY code`, ...(query.category ? [query.category] : [])));
+  r("GET", "/api/master/lots", "batch.read", ({db, query}) => many(db, `SELECT l.*, i.code AS item_code, i.name
+    FROM lots l JOIN items i ON i.id=l.item_id WHERE l.qty_on_hand>0 ${query.itemId ? "AND l.item_id=?" : ""}
+    ORDER BY i.code, l.expiry`, ...(query.itemId ? [query.itemId] : [])));
+
+  return router;
+}
+
+function parseCookies(header) {
+  return Object.fromEntries(String(header ?? "").split(";").map(part => part.trim().split("="))
+    .filter(pair => pair.length === 2).map(([key, value]) => [key, decodeURIComponent(value)]));
+}
+
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 3 * 1024 * 1024) throw new HttpError(413, "PAYLOAD", "حجم الطلب يتجاوز 3 ميغابايت.");
+    chunks.push(chunk);
+  }
+  if (!size) return {};
+  const text = Buffer.concat(chunks).toString("utf8");
+  try { return JSON.parse(text); }
+  catch { throw new HttpError(400, "BAD_JSON", "صيغة JSON غير صالحة."); }
+}
+
+function send(res, status, data, extra = {}) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {"content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store", "content-length": Buffer.byteLength(body), ...extra});
+  res.end(body);
+}
+
+async function serveStatic(res, pathname) {
+  let filePath = pathname === "/" ? join(PUBLIC_DIR, "index.html") : join(PUBLIC_DIR, normalize(pathname));
+  if (!filePath.startsWith(PUBLIC_DIR)) { send(res, 403, {error: "مسار مرفوض"}); return; }
+  try {
+    const info = await stat(filePath);
+    if (info.isDirectory()) filePath = join(filePath, "index.html");
+    const content = await readFile(filePath);
+    res.writeHead(200, {"content-type": CONTENT_TYPES[extname(filePath)] ?? "application/octet-stream",
+      "cache-control": "no-store"});
+    res.end(content);
+  } catch {
+    if (pathname.startsWith("/api/")) { send(res, 404, {error: "المسار غير موجود"}); return; }
+    const content = await readFile(join(PUBLIC_DIR, "index.html"));
+    res.writeHead(200, {"content-type": CONTENT_TYPES[".html"], "cache-control": "no-store"});
+    res.end(content);
+  }
+}
+
+export function createHandler(db) {
+  const router = routes();
+  return async function handler(req, res) {
+    const requestId = String(req.headers["x-request-id"] ?? randomUUID());
+    const ip = req.socket.remoteAddress ?? "";
+    const url = new URL(req.url, "http://factory.local");
+    res.setHeader("x-request-id", requestId);
+    res.setHeader("x-content-type-options", "nosniff");
+    res.setHeader("referrer-policy", "same-origin");
+
+    try {
+      if (!url.pathname.startsWith("/api/")) return await serveStatic(res, url.pathname);
+      if (!["GET", "HEAD"].includes(req.method)) {
+        const origin = req.headers.origin;
+        if (origin) {
+          if (process.env.BP_DEBUG_ORIGIN === "1") console.log("[origin]", origin, "host=", req.headers.host, "xfh=", req.headers["x-forwarded-host"]);
+          try {
+            const expected = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").split(",")[0].trim();
+            const parsed = new URL(origin);
+            if (parsed.host !== expected && !config.trustedOrigins.includes(parsed.origin)) {
+              throw forbidden("طلبات من أصل آخر مرفوضة.");
+            }
+          } catch { throw forbidden("طلبات من أصل آخر مرفوضة."); }
+        }
+      }
+      const token = parseCookies(req.headers.cookie).bp_session;
+      const user = authenticate(db, token);
+      if (url.pathname === "/api/auth/login" && req.method === "POST") {
+        const body = await readBody(req);
+        if (!user && !body.username) throw new HttpError(401, "UNAUTHENTICATED", "بيانات الدخول مطلوبة.");
+        const result = login(db, {username: body.username, password: body.password, ip});
+        audit(db, {user: result.user, action: "auth.login", entity: "user", entityId: result.user.id, ip, requestId});
+        const maxAge = config.sessionHours * 3600;
+        const cookie = `bp_session=${encodeURIComponent(result.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secureCookies ? "; Secure" : ""}`;
+        return send(res, 200, {user: result.user}, {"set-cookie": cookie});
+      }
+      if (url.pathname === "/api/health" && req.method === "GET") {
+        return send(res, 200, {ok: true, at: nowIso(), timezone: config.timezone});
+      }
+      if (!user) return send(res, 401, {error: "الجلسة غير صالحة أو منتهية.", code: "UNAUTHENTICATED"});
+      const matched = router.match(req.method === "HEAD" ? "GET" : req.method, url.pathname);
+      if (!matched) return send(res, 404, {error: "المسار غير موجود.", code: "NOT_FOUND"});
+      const {route, params} = matched;
+      if (route.permission) requirePermission(user, route.permission);
+      const query = Object.fromEntries(url.searchParams);
+      const body = ["POST", "PUT", "PATCH"].includes(req.method) ? await readBody(req) : {};
+      const context = {req, res, db, user, params, query, body, token, ip, requestId};
+      const result = await route.handler(context);
+      if (route.handler === login) return result;
+      return send(res, 200, result ?? {ok: true});
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return send(res, error.status, {error: error.message, code: error.code, details: error.details, requestId});
+      }
+      console.error(`[${requestId}]`, error);
+      return send(res, 500, {error: "خطأ غير متوقع في الخادم.", code: "INTERNAL", requestId,
+        ...(process.env.BP_DEBUG === "1" ? {detail: String(error.stack ?? error)} : {})});
+    }
+  };
+}
+
+export async function startServer({port = config.port, host = config.host, quiet = false} = {}) {
+  const db = openDb();
+  if (config.seedDemo) seed(db, {});
+  const server = createServer(createHandler(db));
+  server.requestTimeout = 30_000;
+  await new Promise((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, resolvePromise);
+  });
+  const actual = server.address().port;
+  let timer;
+  if (config.brain.clientKey && process.env.BP_AUTOSYNC !== "0") {
+    timer = setInterval(() => { flushOutbox(db).catch(() => {}); }, 60_000);
+    timer.unref();
+    setTimeout(() => { flushOutbox(db).catch(() => {}); }, 1_200).unref();
+  }
+  if (!quiet) {
+    console.log(`BakeryPulse على http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${actual}`);
+    console.log(`قاعدة البيانات: ${config.dbPath}`);
+    console.log(`Super Brain: ${config.brain.clientKey ? config.brain.url : "غير مضبوط (المزامنة محفوظة محليًا)"}`);
+  }
+  return {server, db, port: actual, close: async () => {
+    clearInterval(timer);
+    await new Promise(done => server.close(done));
+    server.closeAllConnections?.();
+  }};
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  startServer().catch(error => {
+    console.error("فشل تشغيل BakeryPulse:", error);
+    process.exit(1);
+  });
+}

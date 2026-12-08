@@ -1,0 +1,8 @@
+recipeCode,recipeVersion,itemCode,yieldQty,unitsPerCarton,componentCode,componentQty,uom,wastePct,status
+R-BISC-01,3,BISC-CHOC,1000,24,FLOUR,23,kg,2,approved
+R-BISC-01,3,BISC-CHOC,1000,24,SUGAR,7.5,kg,2,approved
+R-BISC-01,3,BISC-CHOC,1000,24,COCOA,2.8,kg,2,approved
+R-BISC-01,3,BISC-CHOC,1000,24,BUTTER,5.5,kg,2,approved
+R-BISC-01,3,BISC-CHOC,1000,24,OIL,0.9,kg,2,approved
+R-BISC-01,3,BISC-CHOC,1000,24,WRAP,0.58,piece,2,approved
+R-BISC-01,3,BISC-CHOC,1000,24,CARTON,41.6667,piece,2,approved

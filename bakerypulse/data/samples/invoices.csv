@@ -1,0 +1,5 @@
+document,itemCode,customerCode,date,quantity,revenue,channel,isReturn
+INV-SAMPLE-01,BISC-CHOC,CUS-GRP,2026-12-06,480,590000,modern-trade,0
+INV-SAMPLE-02,WAF-VAN,CUS-MKT,2026-12-06,720,760000,wholesale,0
+INV-SAMPLE-03,CRO-BUT,CUS-CAFE,2026-12-07,240,420000,horeca,0
+RET-SAMPLE-01,CRO-BUT,CUS-CAFE,2026-12-07,12,21000,horeca,1
