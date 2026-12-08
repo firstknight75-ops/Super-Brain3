@@ -6,7 +6,7 @@ import {fileURLToPath} from "node:url";
 import {openDb, one, many, count, getMeta, parse} from "./db.mjs";
 import {config} from "./config.mjs";
 import {authenticate, audit, createUser, listUsers, login, logout, requirePermission,
-  can, ROLE_LABELS, PERMISSION_LABELS, userView} from "./lib/auth.mjs";
+  can, assertLineScope, ROLE_LABELS, PERMISSION_LABELS, userView} from "./lib/auth.mjs";
 import {HttpError, forbidden, notFound, bad} from "./lib/errors.mjs";
 import {nowIso, today, addDays} from "./lib/time.mjs";
 import {seed} from "./seed.mjs";
@@ -21,7 +21,7 @@ import {latestCost, verifyCost} from "./lib/costing.mjs";
 import {reconciliation, listSubmissions, retrySubmission, submitActual, syncHold, erpAdapter} from "./services/erp.mjs";
 import {IMPORT_KINDS, prepare, commit, importHistory} from "./services/importer.mjs";
 import {runManufacturingScenario, detectBatchDeviations, flushOutbox, getCase, health as brainHealth, impactPreview,
-  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail, factoryData} from "./services/brain.mjs";
+  listCases, linkCase, syncCase, command as brainCommand, configured as brainConfigured, caseAuditTrail, factoryData, factoryShift} from "./services/brain.mjs";
 import {scenarioFacts, storeScenarioRow} from "./services/scenarios.mjs";
 import {strategyView, createObjective, createKeyResult, createInitiative, setAttribution, decisionTrace} from "./services/strategy.mjs";
 import {kpis, byLine, pulse, costSummary, profitability, dashboardFilters} from "./services/analytics.mjs";
@@ -227,6 +227,50 @@ function routes() {
   r("GET", "/api/costing/profitability", "cost.read", ({db, query}) =>
     profitability(db, {from: query.from, to: query.to}));
 
+  r("POST", "/api/factory-shifts", "batch.read", async ({db, body, user}) => {
+    if (!["review","sign","acknowledge"].includes(body.action)) throw bad("إجراء الوردية غير معروف.");
+    if (!["executive","production"].includes(user.role)) throw forbidden("تسليم الوردية متاح لمشرف الإنتاج والإدارة.");
+    const line = one(db,"SELECT id,site_id FROM lines WHERE id=?",String(body.line ?? ""));
+    if (!line) throw notFound("خط الإنتاج غير موجود.");
+    assertLineScope(db,user,line.id,{siteId:line.site_id});
+    const input = {line:line.id,action:body.action,actor:user.id};
+    if (body.action === "acknowledge") return factoryShift({...input,handoverId:body.handoverId});
+    const facts = {
+      holds:many(db,`SELECT h.id,b.code AS batch,'الجودة' AS owner,NULL AS dueAt
+        FROM batch_holds h JOIN batches b ON b.id=h.batch_id WHERE b.line_id=? AND h.status='held'`,line.id),
+      failures:many(db,`SELECT q.id,b.code AS batch,'الجودة' AS owner,NULL AS dueAt
+        FROM quality_checks q JOIN batches b ON b.id=q.batch_id
+        WHERE b.line_id=? AND b.status<>'closed' AND q.result='fail' AND q.id=(
+          SELECT last.id FROM quality_checks last WHERE last.batch_id=q.batch_id
+          AND last.stage_id IS q.stage_id AND last.spec_id IS q.spec_id AND last.parameter=q.parameter
+          ORDER BY last.checked_at DESC,last.rowid DESC LIMIT 1)`,line.id),
+      orders:many(db,`SELECT b.id,b.code AS batch,'الإنتاج' AS owner,w.due_date AS dueAt
+        FROM batches b JOIN work_orders w ON w.id=b.work_order_id
+        WHERE b.line_id=? AND b.status<>'closed' AND w.due_date<?`,line.id,today()),
+    };
+    if (body.action === "review") return factoryShift({...input,facts});
+    const shift = one(db,"SELECT id,start_min,end_min FROM shifts WHERE id=? AND site_id=?",String(body.shift ?? ""),line.site_id);
+    if (!shift) throw bad("حدّد وردية من المعمل نفسه.");
+    const date = String(body.date ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || ![today(),addDays(today(),-1)].includes(date))
+      throw bad("حدّد تاريخ اليوم أو الأمس للوردية.");
+    const midnight = Date.parse(`${date}T00:00:00+03:00`);
+    const start = new Date(midnight + shift.start_min * 60_000).toISOString();
+    const endMinute = shift.end_min <= shift.start_min ? shift.end_min + 1440 : shift.end_min;
+    const end = new Date(midnight + endMinute * 60_000).toISOString();
+    const summary = {
+      outputs:many(db,`SELECT o.kind,o.uom AS unit,SUM(o.qty) AS quantity
+        FROM batch_outputs o JOIN batches b ON b.id=o.batch_id WHERE b.line_id=?
+        AND julianday(o.occurred_at)>=julianday(?) AND julianday(o.occurred_at)<julianday(?)
+        GROUP BY o.kind,o.uom ORDER BY o.kind,o.uom`,line.id,start,end),
+      downtimeMinutes:one(db,`SELECT COALESCE(ROUND(SUM(
+        (MIN(julianday(d.ended_at),julianday(?))-MAX(julianday(d.started_at),julianday(?)))*1440
+        ),2),0) AS minutes FROM batch_downtime d JOIN batches b ON b.id=d.batch_id
+        WHERE b.line_id=? AND julianday(d.ended_at)>julianday(?) AND julianday(d.started_at)<julianday(?)`,
+        end,start,line.id,start,end).minutes,
+    };
+    return factoryShift({...input,facts,summary,shift:`${date}:${shift.id}`,note:body.note ?? ""});
+  });
   r("GET", "/api/factory-data", "import.data", () => factoryData());
   r("POST", "/api/factory-data", "import.data", async ({body, db, user, requestId}) => {
     const result = await factoryData(body);

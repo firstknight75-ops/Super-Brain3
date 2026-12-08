@@ -78,6 +78,17 @@ export async function factoryData(body) {
   return data;
 }
 
+export async function factoryShift(body) {
+  const session = await accountSession("ingest");
+  try {
+    return (await call("factory-shifts", {method:"POST",body,session})).data;
+  } catch (error) {
+    if ([409,422].includes(error.details?.status))
+      throw new HttpError(error.details.status,error.code,error.message);
+    throw error;
+  }
+}
+
 async function sessionFor(user) {
   const key = config.brain.roleMap[user.role] ?? "approve";
   return accountSession(key);
