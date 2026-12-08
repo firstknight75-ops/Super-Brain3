@@ -78,6 +78,7 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
   // Scheduling: render, then change the horizon.
   await navigate("schedule", "#schedule-days", "شاشة الجدولة لم تُرسم");
   assert.match(document.body.textContent, /الجدولة محدودة الطاقة/);
+  console.log("SCHED_WINDOW_TEXT:", document.body.textContent.match(/نوافذ الورديات[^\n]*/)?.[0]);
   assert.ok(document.querySelector(".table-wrap"), "جدول مهام الجدولة");
   const days = document.getElementById("schedule-days");
   days.value = "3";
@@ -86,6 +87,7 @@ test("شاشات الجدولة والربحية وSPC والدفعة الذهب
   await waitFor(() => document.getElementById("schedule-days")?.value === "3" && location.hash.includes("days=3"),
     "تغيير أفق الجدولة لم يُطبق");
   assertArabicDigitsOnly(document.querySelector("main")?.textContent, "الجدولة");
+  assert.doesNotMatch(document.body.textContent, /نوافذ الورديات:\s*—/, "نوافذ الورديات لا تظهر فارغة");
 
   // Profitability: render the three-way view and apply a date filter.
   await navigate("profitability", "#profit-from", "شاشة الربحية لم تُرسم");

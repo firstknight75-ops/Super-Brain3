@@ -92,6 +92,14 @@ function wipe(db) {
 }
 
 export function seed(db, {force = false} = {}) {
+  // Ensure demo sites always have realistic day and night shifts, even in an
+  // already-seeded database that predates this change.
+  for (const site of many(db, "SELECT id FROM sites")) {
+    if (!one(db, "SELECT 1 AS x FROM shifts WHERE site_id=? LIMIT 1", site.id)) {
+      insert(db, "shifts", {id: randomUUID(), site_id: site.id, code: "DAY", name: "الوردية النهارية", start_min: 360, end_min: 1080});
+      insert(db, "shifts", {id: randomUUID(), site_id: site.id, code: "NIGHT", name: "الوردية الليلية", start_min: 1080, end_min: 360});
+    }
+  }
   if (!force && getMeta(db, "seeded") === "1") return {seeded: false};
   if (force) wipe(db);
   const t = today();
