@@ -100,9 +100,36 @@ export SUPER_BRAIN_FACTORY_INBOX=/srv/erp-export
 {"source":"production","period":"2026-12-08","rows":[{"order":"WO-1","quantity":0},{"order":"WO-2","quantity":42}]}
 ```
 
-`GET /api/v1/factory-data` يعرض حالة كل استحقاق والمفاتيح المفقودة والصفوف
-غير الصالحة. `POST` يستقبل `{source,period,content}` حيث `content` نص الملف.
+`GET /api/v1/factory-data` يعرض حالة كل استحقاق والمفاتيح المفقودة وصفوف
+العينة غير الصالحة وآخر رفض مع سببه. `POST` يستقبل `{source,period,content,manifest?}`
+حيث `content` نص الملف و`manifest` نص بيان JSON عند استخدام CSV.
 معرف التنبيه ثابت للمصدر والفترة، وتزول حالة التنبيه عند اكتمال التصحيح.
+
+#### ملفات CSV مع بيان manifest
+
+أضف `"format":"csv"` إلى الاستحقاق، وحدد الحقول الرقمية/المنطقية لتحويلها
+(`csv.numericFields`، `csv.booleanFields`). يجب أن يحتوي البيان على بصمة
+SHA-256 للمحتوى وعدد الصفوف، ويُرفض الملف إن غاب أو اختلف. للتحقق من الوحدة
+أضف `unitField` و`unit` إلى الاستحقاق، فيُعدّ كل صف بوحدة مختلفة غير صالح.
+
+```json
+{"source":"production","period":"2026-12-08","dueAt":"2026-12-08T18:00:00+03:00",
+ "owner":"التخطيط","keyField":"order","requiredFields":["quantity"],"expectedKeys":["WO-1","WO-2"],
+ "format":"csv","csv":{"numericFields":["quantity"]},"unitField":"unit","unit":"كرتونة"}
+```
+
+الملف `production.2026-12-08.csv` وبيانه `production.2026-12-08.csv.manifest.json`:
+
+```json
+{"rows":2,"sha256":"<بصمة محتوى CSV بالبايت>","asOf":"2026-12-08T17:00:00+03:00"}
+```
+
+يُقرأ البيان قبل الملف، ويُتخطى الملف إن كان حجمه ما زال يتغير أثناء الكتابة.
+يُرفض تأخّر ملف أقدم من `asOf` المحفوظ بعد تصحيح، فلا يتراجع الإصدار.
+كل رفض يُحفظ في `factory_source_rejections` بالسبب والبصمة والرافع ويظهر في
+`lastRejection`، ويُربط تنبيه برج الوردية بما يتعطل (`execution` أو
+`financial_reconciliation`). القبول الميداني لعقد CSV يحتاج تصدير المصنع
+الفعلية وأعمدة معتمدة.
 الملفات تحفظ في سجل مراجعة مستقل في قاعدة Super Brain. ربط البيانات المتحققة
 بأوامر الإنتاج والمطابقة المالية وبرج الوردية يحتاج خرائط تصدير المصنع ويأتي
 في الدفعة التالية. محاكي إرسال ERP متاح في العرض التجريبي فقط.

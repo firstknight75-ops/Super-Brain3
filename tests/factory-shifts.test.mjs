@@ -58,6 +58,8 @@ test("BakeryPulse signs and acknowledges a stable shift snapshot through Super B
     assert.equal((await run(operator,{action:"review"})).status,403);
     const initial = await (await run(signer,{action:"review"})).json();
     const alertId = initial.exceptions.find(row => row.kind === "missing").id;
+    assert.equal(initial.exceptions.find(row => row.id === alertId).blocks,"execution");
+    assert.equal(initial.exceptions.find(row => row.id === alertId).owner,"planning");
     const sign = {action:"sign",date:bootstrap.today,shift,note:"بيانات الإنتاج متأخرة"};
     const response = await run(signer,sign);
     assert.equal(response.status,200);
@@ -74,6 +76,8 @@ test("BakeryPulse signs and acknowledges a stable shift snapshot through Super B
     const mismatch = await (await run(receiver,{action:"review"})).json();
     assert.equal(mismatch.exceptions.find(row => row.id === alertId).kind,"mismatch");
     assert.equal(mismatch.exceptions.find(row => row.id === alertId).differences,1);
+    assert.equal(mismatch.exceptions.find(row => row.id === alertId).blocks,"financial_reconciliation");
+    assert.equal(mismatch.exceptions.find(row => row.id === alertId).reason,null);
     assert.equal((await run(receiver,{action:"acknowledge",handoverId})).status,200);
     const next = await run(receiver,{...sign,shift:bootstrap.shifts[1].id});
     assert.equal(next.status,200);
