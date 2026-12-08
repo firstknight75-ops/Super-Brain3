@@ -10,6 +10,10 @@ const addDays = (iso, days) => {
 };
 const query = key => store.query?.get(key) ?? "";
 const number = value => new Intl.NumberFormat("ar-IQ", {maximumFractionDigits: 1}).format(Number(value ?? 0));
+const clockMin = minutes => {
+  const value = ((Number(minutes) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+};
 
 /* =============================== scheduling =============================== */
 export async function renderSchedule(target) {
@@ -55,6 +59,7 @@ export async function renderSchedule(target) {
             <div class="spread"><strong>${esc(line.name)}</strong><span class="numeric small">${line.utilizationPct ?? 0}%</span></div>
             ${progress((line.utilizationPct ?? 0) / 100)}
             <div class="tiny muted">${integer(line.scheduledUnits)} وحدة · ${decimal(line.scheduledHours)} ساعة · حجب صيانة ${line.maintenanceBlockHours} ساعة</div>
+            <div class="tiny muted">نوافذ الورديات: ${(line.shiftWindows ?? []).map(window => `${clockMin(window.startMinute)}–${clockMin(window.endMinute)}`).join("، ") || "—"}</div>
           </div>`).join("")}
         </div>
         <div class="card"><div class="card-title"><h2>افتراضات الجدولة</h2></div>
