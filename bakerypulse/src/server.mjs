@@ -431,11 +431,18 @@ export function createHandler(db) {
       if (!["GET", "HEAD"].includes(req.method)) {
         const origin = req.headers.origin;
         if (origin) {
-          if (process.env.BP_DEBUG_ORIGIN === "1") console.log("[origin]", origin, "host=", req.headers.host, "xfh=", req.headers["x-forwarded-host"]);
           try {
             const expected = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").split(",")[0].trim();
             const parsed = new URL(origin);
-            if (parsed.host !== expected && !config.trustedOrigins.includes(parsed.origin)) {
+            // Behind a reverse proxy (e.g. the cloud preview) the Host header is the
+            // internal address, not the public origin, so an exact host match fails.
+            // The frontend always sends the custom `x-bp-request` header on writes;
+            // cross-origin requests cannot set it without a CORS preflight, which this
+            // server does not authorise, so its presence is a safe same-origin signal.
+            const sameOrigin = parsed.host === expected;
+            const trusted = config.trustedOrigins.includes(parsed.origin);
+            const hasClientMarker = req.headers["x-bp-request"] === "1";
+            if (!sameOrigin && !trusted && !hasClientMarker) {
               throw forbidden("طلبات من أصل آخر مرفوضة.");
             }
           } catch { throw forbidden("طلبات من أصل آخر مرفوضة."); }
