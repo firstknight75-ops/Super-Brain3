@@ -140,6 +140,48 @@ CREATE TABLE IF NOT EXISTS cartons(
   qty REAL NOT NULL, uom TEXT NOT NULL, packed_at TEXT NOT NULL, packed_by TEXT NOT NULL,
   shipment_document TEXT, linked_at TEXT, client_event_id TEXT UNIQUE);
 
+CREATE TABLE IF NOT EXISTS batch_links(
+  id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES batches(id),
+  child_id TEXT NOT NULL REFERENCES batches(id), kind TEXT NOT NULL,
+  qty REAL NOT NULL, original_qty REAL NOT NULL, reason TEXT,
+  created_at TEXT NOT NULL, created_by TEXT NOT NULL, UNIQUE(parent_id, child_id));
+
+CREATE TABLE IF NOT EXISTS sales_orders(
+  id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, customer_id TEXT NOT NULL REFERENCES customers(id),
+  item_id TEXT NOT NULL REFERENCES items(id), qty_ordered REAL NOT NULL, unit_price REAL NOT NULL,
+  due_date TEXT NOT NULL, status TEXT NOT NULL, po_ref TEXT, created_at TEXT NOT NULL, created_by TEXT);
+
+CREATE TABLE IF NOT EXISTS sales_order_shipments(
+  id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES sales_orders(id),
+  document TEXT NOT NULL, qty REAL NOT NULL, shipped_at TEXT NOT NULL,
+  invoice_document TEXT, recorded_by TEXT, UNIQUE(order_id, document));
+
+CREATE TABLE IF NOT EXISTS byproduct_policies(
+  id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id),
+  credit_per_unit REAL NOT NULL, unit TEXT NOT NULL, note TEXT,
+  approved_by TEXT, approved_at TEXT, effective_from TEXT NOT NULL, UNIQUE(item_id, effective_from));
+
+CREATE TABLE IF NOT EXISTS spc_samples(
+  id TEXT PRIMARY KEY, spec_id TEXT NOT NULL REFERENCES quality_specs(id),
+  batch_id TEXT REFERENCES batches(id), item_id TEXT NOT NULL REFERENCES items(id),
+  parameter TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL,
+  measured_at TEXT NOT NULL, measured_by TEXT NOT NULL, client_event_id TEXT UNIQUE);
+
+CREATE TABLE IF NOT EXISTS golden_batches(
+  id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id),
+  batch_id TEXT NOT NULL REFERENCES batches(id), yield_pct REAL NOT NULL, waste_pct REAL NOT NULL,
+  reason TEXT NOT NULL, approved_by TEXT NOT NULL, approved_at TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1, UNIQUE(item_id, batch_id));
+
+CREATE TABLE IF NOT EXISTS batch_passports(
+  id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES batches(id), token TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL, snapshot TEXT NOT NULL, issued_at TEXT NOT NULL, issued_by TEXT NOT NULL,
+  revoked_at TEXT, revoked_by TEXT, revoke_reason TEXT);
+
+CREATE TABLE IF NOT EXISTS commercial_acceptances(
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, reference TEXT NOT NULL, evidence TEXT NOT NULL,
+  accepted_at TEXT NOT NULL, accepted_by TEXT NOT NULL, note TEXT, UNIQUE(kind, reference));
+
 CREATE TABLE IF NOT EXISTS recall_exercises(
   id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, title TEXT NOT NULL, opened_at TEXT NOT NULL,
   closed_at TEXT, status TEXT NOT NULL, notes TEXT, created_by TEXT);
@@ -296,6 +338,12 @@ CREATE INDEX IF NOT EXISTS idx_sb_cases_batch ON sb_cases(batch_id);
 CREATE INDEX IF NOT EXISTS idx_outbox_status ON sb_outbox(status);
 CREATE INDEX IF NOT EXISTS idx_erp_status ON erp_submissions(status);
 CREATE INDEX IF NOT EXISTS idx_lots_expiry ON lots(expiry);
+CREATE INDEX IF NOT EXISTS idx_batch_links_child ON batch_links(child_id);
+CREATE INDEX IF NOT EXISTS idx_sales_orders_due ON sales_orders(due_date, status);
+CREATE INDEX IF NOT EXISTS idx_order_shipments_order ON sales_order_shipments(order_id);
+CREATE INDEX IF NOT EXISTS idx_spc_spec_time ON spc_samples(spec_id, measured_at);
+CREATE INDEX IF NOT EXISTS idx_golden_item ON golden_batches(item_id, active);
+CREATE INDEX IF NOT EXISTS idx_passports_batch ON batch_passports(batch_id, status);
 `;
 
 let shared;

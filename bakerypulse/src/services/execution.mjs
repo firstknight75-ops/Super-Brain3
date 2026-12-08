@@ -187,7 +187,7 @@ export function listBatches(db, {lineId, status, from, to, user} = {}) {
       params.push(...scope);
     }
   }
-  return many(db, `SELECT b.*, l.code AS line_code, l.name AS line_name, i.name AS item_name,
+  return many(db, `SELECT b.*, l.code AS line_code, l.name AS line_name, i.code AS item_code, i.name AS item_name,
       wo.code AS work_order_code, wo.due_date,
       (SELECT COALESCE(SUM(qty),0) FROM batch_outputs o WHERE o.batch_id=b.id AND o.kind='good') AS good_qty,
       (SELECT COALESCE(SUM(qty),0) FROM batch_outputs o WHERE o.batch_id=b.id AND o.kind='reserved') AS reserved_qty,

@@ -40,6 +40,7 @@ export const PERMISSION_LABELS = {
   "maintenance.read": "عرض الصيانة",
   "maintenance.write": "إدارة الصيانة",
   "cost.read": "عرض التكلفة",
+  "commercial.write": "إدارة الطلبات والشحنات التجارية",
   "cost.verify": "اعتماد التكلفة",
   "erp.submit": "إرسال الفعلي إلى ERP",
   "erp.retry": "إعادة محاولة ERP",
@@ -61,7 +62,7 @@ const BASE = ["batch.read", "plan.read", "decision.read", "sync.read"];
 
 export const ROLE_PERMISSIONS = {
   executive: ALL,
-  planning: [...BASE, "plan.write", "import.data", "batch.create", "batch.finish", "cost.read", "strategy.read", "inventory.read"],
+  planning: [...BASE, "plan.write", "import.data", "batch.create", "batch.finish", "cost.read", "strategy.read", "inventory.read", "commercial.write"],
   production: [...BASE, "batch.create", "batch.execute", "batch.finish", "batch.close", "output.record", "material.consume",
     "downtime.record", "cost.read", "decision.execute", "quality.check", "trace.read", "inventory.read",
     "maintenance.read", "sync.read"],
@@ -72,7 +73,7 @@ export const ROLE_PERMISSIONS = {
   warehouse: [...BASE, "inventory.read", "inventory.write", "material.issue", "material.return", "trace.read", "supplier.read"],
   maintenance: [...BASE, "maintenance.read", "maintenance.write", "downtime.record"],
   finance: [...BASE, "cost.read", "cost.verify", "erp.submit", "erp.retry", "decision.execute", "decision.measure",
-    "strategy.read", "inventory.read", "trace.read"],
+    "strategy.read", "inventory.read", "trace.read", "commercial.write"],
   admin: [...ALL.filter(permission => !["decision.approve", "strategy.write", "quality.release", "erp.submit", "batch.close"].includes(permission))],
 };
 

@@ -403,6 +403,16 @@ export function seed(db, {force = false} = {}) {
   ccpCheck(b3.id, "CCP-METAL-CRO", 0.2, isoAt(t, 520), "CCP-CRO-01");
   ccpCheck(b4.id, "CCP-BAKE-BISC", 172, nowIso(), "CCP-BISC-02");
 
+  const biscSpec = one(db, "SELECT * FROM quality_specs WHERE item_id=? AND parameter='الوزن'", itemIds["BISC-CHOC"]);
+  const spcValues = [40.1, 39.9, 40.3, 40.0, 39.7, 40.2, 39.8, 40.4, 40.1, 39.6, 40.5, 43.8];
+  spcValues.forEach((value, index) => insert(db, "spc_samples", {id: randomUUID(), spec_id: biscSpec.id,
+    batch_id: index < 4 ? b1.id : b4.id, item_id: itemIds["BISC-CHOC"], parameter: biscSpec.parameter,
+    value, unit: biscSpec.unit, measured_at: isoAt(t, 500 + index * 20),
+    measured_by: one(db, "SELECT id FROM users WHERE username='quality.lead'").id}));
+  insert(db, "golden_batches", {id: randomUUID(), item_id: itemIds["BISC-CHOC"], batch_id: b1.id,
+    yield_pct: 96, waste_pct: 2, reason: "أعلى عائد مطابق مع هدر أدنى في نفس نسخة الوصفة (بيانات عرض معلنة)",
+    approved_by: one(db, "SELECT id FROM users WHERE username='quality.lead'").id, approved_at: nowIso(), active: 1});
+
   const cost1 = computeBatchCost(db, b1.id, {computedBy: "seed"});
   const cost2 = computeBatchCost(db, b2.id, {computedBy: "seed"});
   const cost3 = computeBatchCost(db, b3.id, {computedBy: "seed"});
@@ -456,6 +466,24 @@ export function seed(db, {force = false} = {}) {
       date: addDays(t, dayOffset), quantity, revenue, channel: one(db, "SELECT channel FROM customers WHERE id=?", customerIds[customer]).channel,
       is_return: isReturn});
   }
+
+  // Declared demo orders for the three-way (order -> shipment -> invoice) view.
+  const orderPlan = [
+    ["SO-2026-001", "CUS-GRP", "BISC-CHOC", 4800, 270.8333, -1, "PO-GRP-501", "SHP-5001", 4800, "INV-5001"],
+    ["SO-2026-002", "CUS-MKT", "WAF-VAN", 2880, 583.3333, -1, "PO-MKT-502", "SHP-5002", 2880, "INV-5002"],
+    ["SO-2026-003", "CUS-CAFE", "CRO-BUT", 1440, 416.6667, -2, "PO-CAFE-503", "SHP-5003", 1000, "INV-5003"],
+  ];
+  for (const [code, customer, product, qty, price, dayOffset, poRef, shipmentDocument, shipped, invoice] of orderPlan) {
+    const orderId = randomUUID();
+    insert(db, "sales_orders", {id: orderId, code, customer_id: customerIds[customer], item_id: itemIds[product],
+      qty_ordered: qty, unit_price: price, due_date: addDays(t, dayOffset), status: shipped >= qty ? "shipped" : "partial",
+      po_ref: poRef, created_at: isoAt(addDays(t, dayOffset - 2), 480), created_by: operatorUser});
+    insert(db, "sales_order_shipments", {id: randomUUID(), order_id: orderId, document: shipmentDocument,
+      qty: shipped, shipped_at: isoAt(addDays(t, dayOffset), 600), invoice_document: invoice, recorded_by: operatorUser});
+  }
+  insert(db, "byproduct_policies", {id: randomUUID(), item_id: itemIds["CRO-BUT"], credit_per_unit: 10,
+    unit: "وحدة", note: "سياسة تجريبية معلنة لائتمان الكرواسون المكسور القابل لإعادة الاستخدام",
+    approved_by: operatorUser, approved_at: nowIso(), effective_from: addDays(t, -30)});
 
   for (const item of MATERIALS) {
     const qty = Number(one(db, "SELECT COALESCE(SUM(qty_on_hand),0) AS qty FROM lots WHERE item_id=?", itemIds[item[0]])?.qty ?? 0);

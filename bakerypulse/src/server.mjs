@@ -28,6 +28,15 @@ import {scenarioFacts, storeScenarioRow} from "./services/scenarios.mjs";
 import {strategyView, createObjective, createKeyResult, createInitiative, setAttribution, decisionTrace} from "./services/strategy.mjs";
 import {kpis, byLine, pulse, costSummary, profitability, dashboardFilters} from "./services/analytics.mjs";
 import {ingestEvents, deviceStatus} from "./services/sync.mjs";
+import {splitBatch, mergeBatches, batchLineage} from "./services/batch-links.mjs";
+import {recallAcceptanceGate, acceptRecallDrill, issuePassport, passportStatus, publicPassport,
+  revokePassport} from "./services/passport.mjs";
+import {recordSpcSample, spcChart} from "./services/spc.mjs";
+import {designateGolden, goldenView, predictYield} from "./services/golden.mjs";
+import {createSalesOrder, recordOrderShipment, setByproductPolicy, commercialProfitability,
+  listSalesOrders} from "./services/commercial.mjs";
+import {scheduleBoard} from "./services/scheduling.mjs";
+import {maintenanceForecast} from "./services/maintenance-forecast.mjs";
 
 const PUBLIC_DIR = resolve(config.root, "public");
 const CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -153,6 +162,47 @@ function routes() {
   });
   r("POST", "/api/batches/:id/reprocess", "batch.execute", ({db, params, body, user, requestId}) =>
     recordReprocess(db, {fromBatchId: params.id, toBatchId: body.toBatchId, qty: body.qty, user, requestId}));
+  r("POST", "/api/batches/:id/split", "batch.create", ({db, params, body, user, requestId}) =>
+    splitBatch(db, {batchId: params.id, quantities: body.quantities, reason: body.reason, user, requestId}));
+  r("POST", "/api/batches/merge", "batch.create", ({db, body, user, requestId}) =>
+    mergeBatches(db, {batchIds: body.batchIds, targetId: body.targetId, reason: body.reason, user, requestId}));
+  r("GET", "/api/batches/:id/lineage", "batch.read", ({db, params, user}) => batchLineage(db, params.id, user));
+  r("GET", "/api/batches/:id/passport", "batch.read", ({db, params, user}) => passportStatus(db, params.id, user));
+  r("POST", "/api/batches/:id/passport", "quality.release", ({db, params, user, requestId}) =>
+    issuePassport(db, {batchId: params.id, user, requestId}));
+  r("POST", "/api/passports/:id/revoke", "quality.release", ({db, params, body, user, requestId}) =>
+    revokePassport(db, {passportId: params.id, reason: body.reason, user, requestId}));
+  r("GET", "/api/passport/gate", "batch.read", ({db}) => recallAcceptanceGate(db));
+  r("POST", "/api/acceptances/recall", "recall.manage", ({db, body, user, requestId}) =>
+    acceptRecallDrill(db, {exerciseId: body.exerciseId, evidence: body.evidence, note: body.note, user, requestId}));
+  r("GET", "/api/public/passports/:token", null, ({db, params}) => publicPassport(db, params.token));
+  r("GET", "/api/spc", "quality.check", ({db, query}) =>
+    spcChart(db, {specId: query.specId, from: query.from, to: query.to}));
+  r("POST", "/api/spc/samples", "quality.check", ({db, body, user, requestId}) =>
+    recordSpcSample(db, {specId: body.specId, batchId: body.batchId, value: body.value,
+      measuredAt: body.measuredAt, clientEventId: body.clientEventId, user, requestId}));
+  r("GET", "/api/golden", "batch.read", ({db, query}) => goldenView(db, {itemId: query.itemId}));
+  r("POST", "/api/golden", "quality.release", ({db, body, user, requestId}) =>
+    designateGolden(db, {batchId: body.batchId, reason: body.reason, user, requestId}));
+  r("GET", "/api/golden/predict", "batch.read", ({db, query}) =>
+    predictYield(db, {itemId: query.itemId, plannedQty: query.qty, recipeVersionId: query.recipeVersionId}));
+  r("GET", "/api/commercial/orders", "cost.read", ({db, query}) =>
+    listSalesOrders(db, {status: query.status, customerId: query.customerId}));
+  r("POST", "/api/commercial/orders", "commercial.write", ({db, body, user, requestId}) =>
+    createSalesOrder(db, {customerId: body.customerId, itemId: body.itemId, qtyOrdered: body.qtyOrdered,
+      unitPrice: body.unitPrice, dueDate: body.dueDate, poRef: body.poRef, user, requestId}));
+  r("POST", "/api/commercial/orders/:id/shipments", "commercial.write", ({db, params, body, user, requestId}) =>
+    recordOrderShipment(db, {orderId: params.id, document: body.document, qty: body.qty,
+      shippedAt: body.shippedAt, invoiceDocument: body.invoiceDocument, user, requestId}));
+  r("POST", "/api/commercial/byproducts", "commercial.write", ({db, body, user, requestId}) =>
+    setByproductPolicy(db, {itemId: body.itemId, creditPerUnit: body.creditPerUnit, unit: body.unit,
+      note: body.note, effectiveFrom: body.effectiveFrom, user, requestId}));
+  r("GET", "/api/commercial/profitability", "cost.read", ({db, query}) =>
+    commercialProfitability(db, {from: query.from, to: query.to}));
+  r("GET", "/api/schedule", "plan.read", ({db, query, user}) =>
+    scheduleBoard(db, {from: query.from, days: query.days, user}));
+  r("GET", "/api/maintenance/forecast", "maintenance.read", ({db, query}) =>
+    maintenanceForecast(db, {windowDays: Number(query.days ?? 90)}));
   r("POST", "/api/batches/:id/cost/recompute", "batch.finish", ({db, params, body, user, requestId}) => {
     const cost = writeCost(db, params.id, user, {reason: body.reason});
     return cost;
@@ -568,7 +618,9 @@ export function createHandler(db) {
       if (url.pathname === "/api/health" && req.method === "GET") {
         return send(res, 200, {ok: true, at: nowIso(), timezone: config.timezone});
       }
-      if (!user) return send(res, 401, {error: "الجلسة غير صالحة أو منتهية.", code: "UNAUTHENTICATED"});
+      if (!user && !(req.method === "GET" && url.pathname.startsWith("/api/public/passports/"))) {
+        return send(res, 401, {error: "الجلسة غير صالحة أو منتهية.", code: "UNAUTHENTICATED"});
+      }
       const matched = router.match(req.method === "HEAD" ? "GET" : req.method, url.pathname);
       if (!matched) return send(res, 404, {error: "المسار غير موجود.", code: "NOT_FOUND"});
       const {route, params} = matched;
