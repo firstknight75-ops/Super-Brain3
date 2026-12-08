@@ -3,6 +3,7 @@ import {insert, many, one, count} from "../db.mjs";
 import {nowIso, today} from "../lib/time.mjs";
 import {HttpError, bad, conflict, notFound, forbidden, auditReason, number, text} from "../lib/errors.mjs";
 import {assertLineScope, audit} from "../lib/auth.mjs";
+import {ccpGate, queueCcp} from "./ccp.mjs";
 import {outputTotals} from "./execution.mjs";
 
 export function specsFor(db, {itemId, stageId}) {
@@ -49,6 +50,7 @@ export function recordCheck(db, {batchId, stageId, specId, parameter, value, uni
       result: verdict, checked_at: checked, checked_by: user.id, evidence_ref: evidenceRef ?? null,
       note: note ?? null, client_event_id: clientEventId ?? null,
     });
+    queueCcp(db, batchId, id, specId, checked);
     audit(db, {user, action: "quality.check", entity: "batch", entityId: batchId,
       detail: {parameter: spec?.parameter ?? parameter, value: measured, unit: spec?.unit ?? unit,
         result: verdict, evidence: evidenceRef ?? null, specId: specId ?? null}, requestId});
@@ -191,6 +193,7 @@ export function allergies(db) {
 
 /** Release of held quantity requires at least one passing pre-release check for the item. */
 export function requireCheckedBeforeRelease(db, batchId) {
+  ccpGate(db, batchId);
   const itemId = one(db, `SELECT wo.item_id FROM batches b JOIN work_orders wo ON wo.id=b.work_order_id
     WHERE b.id=?`, batchId)?.item_id;
   const specs = count(db, "SELECT COUNT(*) AS n FROM quality_specs WHERE item_id=? AND (stage_id IS NULL OR stage_id IN (SELECT id FROM stages WHERE line_id=(SELECT line_id FROM batches WHERE id=?)))", itemId, batchId);

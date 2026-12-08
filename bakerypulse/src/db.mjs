@@ -120,6 +120,11 @@ CREATE TABLE IF NOT EXISTS batch_holds(
   held_by TEXT NOT NULL, released_at TEXT, released_by TEXT, release_note TEXT,
   erp_sync_state TEXT NOT NULL DEFAULT 'local');
 
+CREATE TABLE IF NOT EXISTS ccp_quality_checks(
+  check_id TEXT PRIMARY KEY REFERENCES quality_checks(id), batch_id TEXT NOT NULL REFERENCES batches(id),
+  state TEXT NOT NULL, decision TEXT, resolved_at TEXT, resolved_by TEXT, evidence TEXT);
+CREATE INDEX IF NOT EXISTS ccp_quality_checks_batch_state ON ccp_quality_checks(batch_id,state);
+
 CREATE TABLE IF NOT EXISTS ccp_plans(
   id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, item_id TEXT NOT NULL REFERENCES items(id),
   stage_id TEXT, hazard TEXT NOT NULL, parameter TEXT NOT NULL, unit TEXT NOT NULL,
