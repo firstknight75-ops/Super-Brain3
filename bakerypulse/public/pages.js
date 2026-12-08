@@ -30,6 +30,11 @@ export async function renderQuality(target, ctx) {
       <div class="kpi gold"><div class="label">مسببات حساسية</div><div class="value">${allergens.length}</div>
         <div class="hint">أصناف معلّمة</div></div>
     </div>
+    ${quality.ccp?.length ? `<section class="card"><h2>الحجز الوقائي CCP</h2>
+      <ul>${quality.ccp.map(item => `<li>${esc(item.batch_code)} · ${esc(item.parameter)} · ${esc(item.value)} ${esc(item.unit)}
+        · ${item.state === "pending" ? "بانتظار تقييم المحرك" : "انحراف مفتوح"}
+        ${item.state === "deviation" && can("quality.release") ?
+          `<button class="btn" data-resolve-ccp="${esc(item.check_id)}">توثيق المعالجة</button>` : ""}</li>`).join("")}</ul></section>` : ""}
     <div class="grid side">
       <div class="stack">
         <div class="card"><div class="card-title"><h2>حجوزات نشطة</h2><span class="tiny muted">الحجز يمنع الصرف عبر BakeryPulse</span></div>
@@ -71,6 +76,15 @@ export async function renderQuality(target, ctx) {
       </div>
     </div>`;
 
+  document.querySelectorAll("[data-resolve-ccp]").forEach(button => button.addEventListener("click",() => {
+    openModal({title:"معالجة انحراف CCP",submitLabel:"اعتماد المعالجة",
+      body:field("مرجع دليل المعالجة","evidence",{required:true}),
+      onSubmit:async values => {
+        await api(`/api/quality/ccp/${button.dataset.resolveCcp}/resolve`,{method:"POST",body:{evidence:values.evidence}});
+        closeModal();
+        ctx.refresh();
+      }});
+  }));
   document.getElementById("lot-drill")?.addEventListener("click", () => {
     openModal({title:"تمرين استدعاء موقوت",submitLabel:"تتبّع",
       body:field("رمز تشغيلة المادة","lot",{required:true}),

@@ -1,3 +1,4 @@
+import {ccpGate} from "./ccp.mjs";
 import {randomUUID} from "node:crypto";
 import {insert, many, one, json, parse, count, update, tx} from "../db.mjs";
 import {nowIso, today, dayOf, minutesBetween, shiftAt} from "../lib/time.mjs";
@@ -235,6 +236,7 @@ export function transitionBatch(db, {id, action, expectedVersion, note, evidence
     }
   }
   if (action === "close") {
+    ccpGate(db,batch.id);
     assertCloseable(db, batch, note);
   }
 
@@ -458,6 +460,8 @@ export function recordReprocess(db, {fromBatchId, toBatchId, qty, user, requestI
   if (!target) throw notFound("الدفعة المستقبلة غير موجودة.");
   if (target.id === source.id) throw bad("لا يمكن إعادة معالجة الدفعة إلى نفسها.");
   assertLineScope(db, user, source.line_id, {siteId: source.line_site});
+  assertLineScope(db, user, target.line_id, {siteId:target.site_id});
+  ccpGate(db,source.id);
   const amount = number(qty, "الكمية المعاد تشغيلها", {min: 0.0001});
   const totals = outputTotals(db, source.id);
   const used = Number(one(db, "SELECT COALESCE(SUM(qty),0) AS qty FROM reprocessing_links WHERE from_batch_id=?", source.id)?.qty ?? 0);
