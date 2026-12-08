@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {mkdtemp,rm} from "node:fs/promises";
+import {mkdir,mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {login,startTestServer} from "./account-fixtures.mjs";
@@ -11,8 +11,16 @@ test("BakeryPulse signs and acknowledges a stable shift snapshot through Super B
   try {
     const profile = {source:"production",period:"2025-02",dueAt:"2025-02-03T10:00:00+03:00",
       owner:"planning",keyField:"order",requiredFields:["quantity"],expectedKeys:["A"]};
+    const inbox = join(dir,"inbox");
+    await mkdir(inbox);
+    const reference = {...profile,source:"erp"};
+    profile.reconciliation = {referenceSource:"erp",fields:[{field:"quantity",type:"number"}]};
+    await writeFile(join(inbox,"erp.2025-02.json"),JSON.stringify({
+      source:"erp",period:profile.period,rows:[{order:"A",quantity:0}],
+    }));
     brain = await startTestServer(dir,join(dir,"cycle.sqlite"),false,{
-      SUPER_BRAIN_FACTORY_EXPECTATIONS:JSON.stringify([profile]),
+      SUPER_BRAIN_FACTORY_INBOX:inbox,
+      SUPER_BRAIN_FACTORY_EXPECTATIONS:JSON.stringify([profile,reference]),
     });
     Object.assign(process.env,{
       BP_DB_PATH:join(dir,"bakery.sqlite"),BP_SEED_DEMO:"1",BP_AUTOSYNC:"0",ERP_ADAPTER:"read-only",
@@ -48,12 +56,16 @@ test("BakeryPulse signs and acknowledges a stable shift snapshot through Super B
     assert.equal((await run(signer,sign)).status,409);
     assert.equal((await run(signer,{action:"acknowledge",handoverId})).status,409);
     const cookie = await login(brain,"marwa.admin");
-    const correction = await fetch(brain.base+"/api/v1/factory-data",{
+    const upload = quantity => fetch(brain.base+"/api/v1/factory-data",{
       method:"POST",headers:{...brain.clientHeaders,cookie,"content-type":"application/json"},
       body:JSON.stringify({source:profile.source,period:profile.period,
-        content:JSON.stringify({source:profile.source,period:profile.period,rows:[{order:"A",quantity:0}]})}),
+        content:JSON.stringify({source:profile.source,period:profile.period,rows:[{order:"A",quantity}]})}),
     });
-    assert.equal(correction.status,200);
+    assert.equal((await upload(1)).status,200);
+    const mismatch = await (await run(receiver,{action:"review"})).json();
+    assert.equal(mismatch.exceptions.find(row => row.id === alertId).kind,"mismatch");
+    assert.equal(mismatch.exceptions.find(row => row.id === alertId).differences,1);
+    assert.equal((await upload(0)).status,200);
     assert.equal((await run(receiver,{action:"acknowledge",handoverId})).status,200);
     const after = await (await run(receiver,{action:"review"})).json();
     assert.ok(!after.exceptions.some(row => row.id === alertId));

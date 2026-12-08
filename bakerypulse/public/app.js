@@ -156,10 +156,12 @@ function setupShiftBoard(panel) {
   const select = panel.querySelector("select");
   const result = panel.querySelector("[data-shift-results]");
   const names = {hold:"حجز جودة", quality:"فحص فاشل", late:"دفعة متأخرة",
-    missing:"ملف ERP متأخر", incomplete:"بيانات ERP ناقصة"};
+    missing:"ملف ERP متأخر", incomplete:"بيانات ERP ناقصة",
+    mismatch:"فروق مطابقة ERP", reference_unavailable:"مرجع ERP غير متاح"};
   const entries = rows => rows.map(row =>
     `<li>${esc(names[row.kind] ?? row.kind)} · ${esc(row.subject)} · ${esc(row.owner)}
       ${row.dueAt ? ` · ${esc(row.dueAt)}` : ""}
+      ${row.differences ? ` · فروق ${row.differences}` : ""}
       ${row.missing != null ? ` · مفقود ${row.missing} · غير صالح ${row.invalid}` : ""}</li>`).join("");
   let revision = 0;
   async function draw() {

@@ -8,12 +8,19 @@ import {db} from "../cycle/repository";
 export const maxSourceBytes = 256 * 1024;
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const field = z.string().min(1).max(80);
+const comparisonField = z.object({
+  field, referenceField:field.optional(),
+  type:z.enum(["text","number","boolean"]),
+  tolerance:z.number().nonnegative().optional(),
+}).refine(rule => rule.type === "number" || rule.tolerance === undefined,
+  "Tolerance requires a numeric field.");
 const expectation = z.object({
   source: key, period: key, dueAt: z.iso.datetime({offset:true}),
   owner: z.string().min(1).max(100),
   keyField: field, requiredFields: z.array(field).min(1).max(50),
   expectedKeys: z.array(z.string().min(1).max(150)).min(1).max(5000)
     .refine(values => new Set(values).size === values.length),
+  reconciliation:z.object({referenceSource:key,fields:z.array(comparisonField).min(1).max(30)}).optional(),
 });
 const snapshot = z.object({
   source: key, period: key,
@@ -26,6 +33,15 @@ export function configureFactorySources() {
   const profiles = z.array(expectation).max(500).parse(JSON.parse(process.env.SUPER_BRAIN_FACTORY_EXPECTATIONS ?? "[]"));
   const ids = profiles.map(profile => JSON.stringify([profile.source,profile.period]));
   if (new Set(ids).size !== ids.length) throw new Error("Duplicate factory source/period expectation.");
+  for (const profile of profiles) {
+    const reconciliation = profile.reconciliation;
+    if (!reconciliation) continue;
+    const reference = profiles.find(item => item.source === reconciliation.referenceSource && item.period === profile.period);
+    if (!reference || reference === profile || reference.reconciliation)
+      throw new Error("Factory reconciliation requires a separate reference source in the same period.");
+    if (new Set(reconciliation.fields.map(rule => rule.field)).size !== reconciliation.fields.length)
+      throw new Error("Duplicate factory reconciliation field.");
+  }
   return profiles;
 }
 
@@ -60,18 +76,91 @@ function inspect(profile: Expectation, rows: Snapshot["rows"]) {
   return {invalidRows, missingKeys:profile.expectedKeys.filter(value => !seen.has(value))};
 }
 
-export function statusFor(profile: Expectation, now = Date.now()) {
-  const current = latest(profile.source,profile.period);
-  const issues = inspect(profile,current ? (JSON.parse(current.payload) as Snapshot).rows : []);
-  const state = current ? (issues.invalidRows.length || issues.missingKeys.length ? "incomplete" : "complete") :
-    now >= Date.parse(profile.dueAt) ? "missing" : "awaiting";
-  return {source:profile.source,period:profile.period,owner:profile.owner,dueAt:profile.dueAt,
-    state,...issues,revision:current?.revision ?? null, receivedAt:current?.received_at ?? null,
-    channel:current?.channel ?? null,
-    alertId:state === "missing" || state === "incomplete" ? JSON.stringify([profile.source,profile.period]) : null};
+function rowsOf(revision: ReturnType<typeof latest>): Snapshot["rows"] {
+  return revision ? (JSON.parse(revision.payload) as Snapshot).rows : [];
 }
 
-export function receive(profile: Expectation, content: string, channel: "folder"|"upload", actor: string) {
+function withinTolerance(actual: number, expected: number, tolerance: number) {
+  // Compare decimal representations so a difference exactly at the limit passes.
+  const values = [actual,expected,tolerance].map(value => {
+    const [mantissa,exponent = "0"] = String(value).split("e");
+    const fraction = mantissa.split(".")[1] ?? "";
+    return {digits:BigInt(mantissa.replace(".","")), power:Number(exponent)-fraction.length};
+  });
+  const power = Math.min(...values.map(value => value.power));
+  const [actualUnits,expectedUnits,limit] = values.map(value => value.digits * 10n ** BigInt(value.power-power));
+  const difference = actualUnits-expectedUnits;
+  return difference >= -limit && difference <= limit;
+}
+
+function compare(profile: Expectation, profiles: Expectation[], rows: Snapshot["rows"], complete: boolean) {
+  const config = profile.reconciliation;
+  if (!config) return null;
+  const reference = profiles.find(item => item.source === config.referenceSource && item.period === profile.period)!;
+  const revision = latest(reference.source,reference.period);
+  const referenceRows = rowsOf(revision);
+  const result = {referenceSource:reference.source,referenceRevision:revision?.revision ?? null,
+    differenceCount:0,differences:[] as {key:string; field:string; reason:string;
+      actual?: Snapshot["rows"][number][string]; expected?: Snapshot["rows"][number][string]}[]};
+  const issues = inspect(reference,referenceRows);
+  if (!revision || revision.channel !== "folder" || issues.invalidRows.length || issues.missingKeys.length)
+    return {...result,state:"reference_unavailable"};
+  if (!complete) return {...result,state:"input_incomplete"};
+
+  const actualByKey = new Map(rows.map(row => [row[profile.keyField],row]));
+  const referenceByKey = new Map(referenceRows.map(row => [row[reference.keyField],row]));
+  const add = (difference: typeof result.differences[number]) => {
+    result.differenceCount++;
+    if (result.differences.length < 100) result.differences.push(difference);
+  };
+  for (const id of new Set([...profile.expectedKeys,...reference.expectedKeys])) {
+    const row = actualByKey.get(id);
+    const expectedRow = referenceByKey.get(id);
+    if (!row || !expectedRow) {
+      add({key:id,field:profile.keyField,reason:row ? "missing_reference_key" : "missing_input_key"});
+      continue;
+    }
+    for (const rule of config.fields) {
+      const referenceField = rule.referenceField ?? rule.field;
+      const actual = Object.hasOwn(row,rule.field) ? row[rule.field] : null;
+      const expected = Object.hasOwn(expectedRow,referenceField) ? expectedRow[referenceField] : null;
+      const valueType = rule.type === "text" ? "string" : rule.type;
+      const valid = typeof actual === valueType && typeof expected === valueType &&
+        (rule.type !== "text" || (String(actual).trim() && String(expected).trim()));
+      if (!valid) {
+        add({key:id,field:rule.field,reason:"invalid_value",actual,expected});
+      } else if (typeof actual === "number" && typeof expected === "number"
+        ? !withinTolerance(actual,expected,rule.tolerance ?? 0)
+        : actual !== expected) {
+        add({key:id,field:rule.field,reason:"value_mismatch",actual,expected});
+      }
+    }
+  }
+  return {...result,state:result.differenceCount ? "mismatch" : "matched"};
+}
+
+function folderOnly(profile: Expectation, profiles: Expectation[]) {
+  return profiles.some(item => item.period === profile.period && item.reconciliation?.referenceSource === profile.source);
+}
+
+export function statusFor(profile: Expectation, profiles: Expectation[], now = Date.now()) {
+  const current = latest(profile.source,profile.period);
+  const rows = rowsOf(current);
+  const issues = inspect(profile,rows);
+  const state = current ? (issues.invalidRows.length || issues.missingKeys.length ? "incomplete" : "complete") :
+    now >= Date.parse(profile.dueAt) ? "missing" : "awaiting";
+  const reconciliation = compare(profile,profiles,rows,state === "complete");
+  const alertKind = state === "missing" || state === "incomplete" ? state :
+    state === "complete" && reconciliation && reconciliation.state !== "matched" ? reconciliation.state : null;
+  return {source:profile.source,period:profile.period,owner:profile.owner,dueAt:profile.dueAt,
+    state,...issues,reconciliation,revision:current?.revision ?? null, receivedAt:current?.received_at ?? null,
+    channel:current?.channel ?? null,folderOnly:folderOnly(profile,profiles),alertKind,
+    alertId:alertKind ? JSON.stringify([profile.source,profile.period]) : null};
+}
+
+export function receive(profile: Expectation, profiles: Expectation[], content: string, channel: "folder"|"upload", actor: string) {
+  if (channel === "upload" && folderOnly(profile,profiles))
+    return {error:"ملف المرجع يُقرأ من مجلد ERP فقط."};
   if (Buffer.byteLength(content) > maxSourceBytes) return {error:"حجم الملف يتجاوز 256 كيلوبايت."};
   let parsed: unknown;
   try { parsed = JSON.parse(content); }
@@ -86,7 +175,7 @@ export function receive(profile: Expectation, content: string, channel: "folder"
     (source,period,digest,payload,channel,actor,received_at) VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(source,period,digest) DO NOTHING`)
     .run(profile.source,profile.period,digest,payload,channel,actor,new Date().toISOString());
-  return {duplicate:inserted.changes === 0, expectation:statusFor(profile)};
+  return {duplicate:inserted.changes === 0, expectation:statusFor(profile,profiles)};
 }
 
 export async function scanFactoryFolder(profiles: Expectation[], folder: string) {
@@ -103,7 +192,7 @@ export async function scanFactoryFolder(profiles: Expectation[], folder: string)
       const buffer = Buffer.alloc(info.size + 1);
       const {bytesRead} = await handle.read(buffer,0,buffer.length,0);
       if (bytesRead !== info.size) continue;
-      const result = receive(profile, buffer.subarray(0,bytesRead).toString("utf8"), "folder", "folder-reader");
+      const result = receive(profile, profiles, buffer.subarray(0,bytesRead).toString("utf8"), "folder", "folder-reader");
       if (result.error) console.warn("factory_source_file_rejected", profile.source, profile.period);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")

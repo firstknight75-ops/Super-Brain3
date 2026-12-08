@@ -23,7 +23,7 @@ export function startFactoryFolderReader() {
 export function GET(request: Request) {
   try {
     requirePrincipal(request,"sources_admin");
-    return respond({expectations:profiles.map(profile => statusFor(profile))});
+    return respond({expectations:profiles.map(profile => statusFor(profile,profiles))});
   } catch (error) { return failed(error); }
 }
 
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     const {source,period,content} = result.data;
     const profile = profiles.find(item => item.source === source && item.period === period);
     if (!profile) return respond({error:"المصدر والفترة غير مهيّأين للاستيراد."},422);
-    const received = receive(profile,content,"upload",principal.id);
+    const received = receive(profile,profiles,content,"upload",principal.id);
     if (received.error) return respond({error:received.error},422);
     return respond(received);
   } catch (error) { return failed(error); }

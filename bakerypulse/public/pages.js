@@ -931,6 +931,10 @@ export async function renderImport(target, ctx) {
 
 async function renderFactorySources(panel) {
   const labels = {missing:"ملف متأخر", incomplete:"بيانات ناقصة", complete:"مكتمل", awaiting:"بانتظار الموعد"};
+  const reconciliationLabels = {matched:"مطابق", mismatch:"توجد فروق",
+    reference_unavailable:"المرجع غير متاح أو غير مكتمل",input_incomplete:"بانتظار اكتمال الملف"};
+  const reasons = {invalid_value:"نوع قيمة غير صالح",value_mismatch:"قيمة مختلفة",
+    missing_reference_key:"مفتاح غير موجود في المرجع",missing_input_key:"مفتاح غير موجود في الملف"};
   try {
     const {expectations} = await api("/api/factory-data");
     panel.innerHTML = `<h2>اكتمال مصادر ERP</h2>${expectations.length ? expectations.map((entry,index) =>
@@ -938,8 +942,18 @@ async function renderFactorySources(panel) {
         <div>المسؤول ${esc(entry.owner)} · الاستحقاق ${esc(at(entry.dueAt))}</div>
         <div>${labels[entry.state]} · مفاتيح مفقودة ${entry.missingKeys.length} · صفوف غير صالحة ${entry.invalidRows.length}</div>
         ${entry.missingKeys.length ? `<details><summary>المفاتيح المفقودة</summary>${esc(entry.missingKeys.join("، "))}</details>` : ""}
-        ${entry.invalidRows.length ? `<div>أرقام الصفوف ${esc(entry.invalidRows.join("، "))}</div>` : ""}</div>
-        <label class="field">رفع ملف JSON<input type="file" accept=".json" data-factory-source="${index}"></label></div>`).join("")
+        ${entry.invalidRows.length ? `<div>أرقام الصفوف ${esc(entry.invalidRows.join("، "))}</div>` : ""}
+        ${entry.reconciliation ? `<div>المطابقة · ${esc(reconciliationLabels[entry.reconciliation.state])}
+          · المرجع ${esc(entry.reconciliation.referenceSource)}${entry.reconciliation.referenceRevision
+            ? ` · الإصدار ${entry.reconciliation.referenceRevision}` : ""}</div>
+          ${entry.reconciliation.differenceCount ? `<details><summary>${entry.reconciliation.differenceCount} فرق</summary>
+            <ul>${entry.reconciliation.differences.map(row =>
+              `<li>${esc(row.key)} · ${esc(row.field)} · ${esc(reasons[row.reason])}
+                · الملف ${esc(row.actual ?? "—")} · المرجع ${esc(row.expected ?? "—")}</li>`).join("")}</ul>
+            ${entry.reconciliation.differenceCount > entry.reconciliation.differences.length ? "<p>تظهر أول 100 نتيجة.</p>" : ""}
+          </details>` : ""}` : ""}</div>
+        ${entry.folderOnly ? "<span>مرجع من مجلد ERP</span>" :
+          `<label class="field">رفع ملف JSON<input type="file" accept=".json" data-factory-source="${index}"></label>`}</div>`).join("")
       : '<p>لم تُجدول مصادر بعد.</p>'}`;
     panel.querySelectorAll("[data-factory-source]").forEach(input => input.addEventListener("change", async () => {
       const file = input.files[0];

@@ -32,9 +32,9 @@ function store() {
 export function shiftBoard(facts: Facts) {
   const now = new Date();
   const today = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Baghdad"}).format(now);
-  const alerts = profiles.map(profile => statusFor(profile,now.getTime())).flatMap(source => source.alertId ? [{
-    id:source.alertId, kind:source.state, subject:`${source.source} · ${source.period}`,
-    owner:source.owner,dueAt:source.dueAt, missing:source.missingKeys.length, invalid:source.invalidRows.length,
+  const alerts = profiles.map(profile => statusFor(profile,profiles,now.getTime())).flatMap(source => source.alertId ? [{
+    id:source.alertId, kind:source.alertKind, subject:`${source.source} · ${source.period}`,
+    owner:source.owner,dueAt:source.dueAt, missing:source.missingKeys.length, invalid:source.invalidRows.length, differences:source.reconciliation?.differenceCount,
   }] : []);
   return [
     ...facts.holds.map(row => ({id:`hold:${row.id}`,kind:"hold",subject:row.batch,owner:row.owner,dueAt:row.dueAt})),
