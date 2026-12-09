@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {test} from "node:test";
+import {startTestServer} from "./helpers.mjs";
+
+const day = offset => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+
+test("purchase order, receipt and supplier invoice match line by line, apart from sales", async t => {
+  const ctx = await startTestServer("purchase-matching");
+  t.after(async () => { await ctx.close(); });
+  const {cookie} = await ctx.login("gm");
+  const supplier = ctx.db.prepare("SELECT id, code FROM suppliers WHERE code='SUP-MILL'").get();
+  const item = ctx.db.prepare("SELECT id, code FROM items WHERE code='FLOUR'").get();
+
+  const createOrder = async body => {
+    const response = await ctx.api("/api/commercial/purchase-orders", {cookie, method: "POST", body: {
+      supplierId: supplier.id, itemId: item.id, currency: "IQD", dueDate: day(5), ...body}});
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    return response.data;
+  };
+  const invoice = body => ctx.api("/api/commercial/supplier-invoices", {cookie, method: "POST", body});
+  const receive = (code, delivered, accepted, rejected = 0) => ctx.db.prepare(`INSERT INTO supplier_deliveries
+    (id, supplier_id, item_id, document, due_date, received_at, ordered, delivered, accepted, rejected)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), supplier.id, item.id, code, day(4),
+    `${day(4)}T09:00:00.000Z`, delivered, delivered, accepted, rejected);
+  const board = async () => {
+    const response = await ctx.api(`/api/commercial/purchase?from=${day(-30)}&to=${day(10)}`, {cookie});
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    return response.data;
+  };
+  const line = (data, code) => data.lines.find(row => row.code === code);
+
+  // Ordered but never received: acceptance is blocked before any document exists.
+  await createOrder({code: "PO-T-1", orderedQty: 1000, unitPrice: 500});
+  let view = await board();
+  assert.equal(line(view, "PO-T-1").state, "missing_receipt");
+  assert.equal(line(view, "PO-T-1").acceptance.blocked, true);
+  assert.ok(line(view, "PO-T-1").flags.includes("missing_receipt"));
+
+  // Partial receipt with no supplier invoice.
+  receive("PO-T-1", 600, 600);
+  view = await board();
+  assert.equal(line(view, "PO-T-1").receivedQty, 600);
+  assert.equal(line(view, "PO-T-1").state, "short_delivered");
+  assert.ok(line(view, "PO-T-1").flags.includes("missing_invoice"));
+
+  // Invoicing only the received quantity still leaves the order short.
+  assert.equal((await invoice({document: "SINV-T-1", poCode: "PO-T-1", quantity: 600, amount: 300000})).status, 200);
+  view = await board();
+  assert.equal(line(view, "PO-T-1").invoiceQty, 600);
+  assert.ok(line(view, "PO-T-1").flags.includes("short_delivered"));
+  assert.equal(line(view, "PO-T-1").acceptance.blocked, true);
+
+  // The same supplier document cannot be recorded twice.
+  assert.equal((await invoice({document: "SINV-T-1", poCode: "PO-T-1", quantity: 600, amount: 300000})).status, 409);
+
+  // A fully matched order is accepted; a credit note nets the value only.
+  await createOrder({code: "PO-T-2", orderedQty: 500, unitPrice: 400});
+  receive("PO-T-2", 500, 500);
+  await invoice({document: "SINV-T-2", poCode: "PO-T-2", quantity: 500, amount: 200000});
+  await invoice({document: "SINV-T-2-CN", poCode: "PO-T-2", quantity: 20, amount: 8000, creditNote: true});
+  view = await board();
+  const matched = line(view, "PO-T-2");
+  assert.equal(matched.state, "matched");
+  assert.equal(matched.acceptance.blocked, false);
+  assert.equal(matched.invoiceValue, 200000);
+  assert.equal(matched.creditValue, 8000);
+  assert.equal(matched.netInvoiceValue, 192000);
+  assert.equal(matched.creditQty, 20);
+
+  // Over-invoiced, price variance and currency mismatch each stay blocked.
+  await createOrder({code: "PO-T-3", orderedQty: 100, unitPrice: 1000});
+  receive("PO-T-3", 100, 100);
+  await invoice({document: "SINV-T-3", poCode: "PO-T-3", quantity: 120, amount: 120000});
+  await createOrder({code: "PO-T-4", orderedQty: 100, unitPrice: 1000});
+  receive("PO-T-4", 100, 100);
+  await invoice({document: "SINV-T-4", poCode: "PO-T-4", quantity: 100, amount: 110000});
+  await createOrder({code: "PO-T-5", orderedQty: 100, unitPrice: 1000});
+  receive("PO-T-5", 100, 100);
+  await invoice({document: "SINV-T-5", poCode: "PO-T-5", quantity: 100, amount: 100000, currency: "USD"});
+  view = await board();
+  assert.equal(line(view, "PO-T-3").state, "over_invoiced");
+  assert.equal(line(view, "PO-T-4").state, "price_variance");
+  assert.equal(line(view, "PO-T-4").priceVariance[0].variancePct, 10);
+  assert.equal(line(view, "PO-T-5").state, "currency_mismatch");
+  assert.ok(line(view, "PO-T-5").currencies.includes("USD"));
+  for (const code of ["PO-T-3", "PO-T-4", "PO-T-5"])
+    assert.equal(line(view, code).acceptance.blocked, true, `${code} must stay blocked`);
+
+  // A supplier invoice with no matching purchase order is surfaced, never matched.
+  ctx.db.prepare(`INSERT INTO supplier_invoices
+    (id, document, po_code, supplier_id, item_id, date, quantity, amount, currency, is_credit_note)
+    VALUES (?, 'SINV-ORPHAN', 'PO-NONE', ?, ?, ?, 10, 5000, 'IQD', 0)`)
+    .run(randomUUID(), supplier.id, item.id, day(0));
+  view = await board();
+  assert.ok(view.unmatchedInvoices.some(row => row.document === "SINV-ORPHAN"));
+
+  // The buy-side board is separate from the sales three-way match.
+  const sales = await ctx.api("/api/commercial/profitability", {cookie});
+  assert.equal(sales.status, 200);
+  assert.ok(sales.data.orders.some(row => row.orderCode.startsWith("SO-")));
+  assert.ok(!view.lines.some(row => row.code.startsWith("SO-")));
+  assert.ok(!view.totals.orders || view.totals.orders === view.lines.length);
+});

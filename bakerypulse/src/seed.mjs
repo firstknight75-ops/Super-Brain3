@@ -467,6 +467,27 @@ export function seed(db, {force = false} = {}) {
       ordered, delivered, accepted, rejected});
   }
 
+  // Approved purchase orders and supplier invoices for the buy-side three-way match.
+  // The receipt leg is the supplier_deliveries row above, keyed by the same PO code.
+  const purchasePlan = [
+    ["PO-1001", "SUP-MILL", "FLOUR", 5000, 850, -8, "SUP-INV-7001", 4900, 4165000],
+    ["PO-1004", "SUP-MILL", "FLOUR", 4200, 900, -4, "SUP-INV-7004", 4200, 3780000],
+    ["PO-1011", "SUP-MILL", "SUGAR", 2600, 1450, -6, "SUP-INV-7011", 2600, 3770000],
+    ["PO-2001", "SUP-DAIRY", "BUTTER", 900, 6200, -9, "SUP-INV-7201", 860, 5332000],
+    ["PO-2007", "SUP-DAIRY", "BUTTER", 700, 6300, -5, "SUP-INV-7207", 700, 4620000],
+    ["PO-2012", "SUP-DAIRY", "VANILLA", 600, 15500, -7, "SUP-INV-7212", 580, 8990000],
+    ["PO-3001", "SUP-PACK", "WRAP", 320, 4500, -12, "SUP-INV-7301", 300, 1350000],
+    ["PO-3002", "SUP-PACK", "CARTON", 40000, 310, -10, null, 0, 0],
+  ];
+  for (const [code, supplier, item, ordered, unitPrice, due, invoice, invoiceQty, invoiceAmount] of purchasePlan) {
+    insert(db, "purchase_orders", {id: randomUUID(), code, supplier_id: supplierIds[supplier],
+      item_id: itemIds[item], ordered_qty: ordered, unit_price: unitPrice, currency: "IQD",
+      due_date: addDays(t, due), po_date: addDays(t, due - 7), note: null, created_at: isoAt(addDays(t, due - 7), 480)});
+    if (invoice) insert(db, "supplier_invoices", {id: randomUUID(), document: invoice, po_code: code,
+      supplier_id: supplierIds[supplier], item_id: itemIds[item], date: addDays(t, due + 1),
+      quantity: invoiceQty, amount: invoiceAmount, currency: "IQD", is_credit_note: 0});
+  }
+
   const invoicePlan = [
     ["INV-5001", "BISC-CHOC", "CUS-GRP", -1, 4800, 1300000, 0],
     ["INV-5002", "WAF-VAN", "CUS-MKT", -1, 2880, 1680000, 0],
