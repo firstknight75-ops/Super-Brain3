@@ -1,0 +1,1633 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Super Brain",
+    "version": "1.0.0",
+    "description": "Stock and sales quantities use the source unit. Monetary amounts are IQD unless the operation explicitly declares its currency. Calendar days use YYYY-MM-DD and the case clock uses Asia/Baghdad. Null means missing, zero means measured zero. A lowercase transport status is separate from domain results inside result."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:7070/api/v1"
+    }
+  ],
+  "paths": {
+    "/factory-data": {
+      "get": {
+        "operationId": "list_factory_source_expectations",
+        "summary": "List due dates, completeness findings and active alerts for factory source files",
+        "responses": {
+          "200": {"description": "Configured source and period expectations with their latest revision and findings"},
+          "403": {"description": "sources_admin permission required"}
+        }
+      },
+      "post": {
+        "operationId": "upload_factory_source_file",
+        "summary": "Validate and record a versioned read-only ERP snapshot",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["source", "period", "content"],
+            "properties": {
+              "source": {"type": "string"},
+              "period": {"type": "string"},
+              "content": {"type": "string", "description": "UTF-8 JSON snapshot contents, up to 256 KiB"}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {"description": "Latest completeness findings and duplicate flag"},
+          "403": {"description": "sources_admin permission required"},
+          "422": {"description": "Unknown expectation or invalid snapshot"}
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "get_health",
+        "summary": "Check database readiness and availability of an administrator",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                },
+                "example": {
+                  "ok": true,
+                  "status": "ok",
+                  "code": "OK",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/login": {
+      "post": {
+        "operationId": "post_access_login",
+        "summary": "Sign in or complete an MFA challenge",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "MFA challenge returned by the authentication service"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password"
+                  },
+                  "challenge": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/session": {
+      "get": {
+        "operationId": "get_access_session",
+        "summary": "Read the current user session",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/logout": {
+      "post": {
+        "operationId": "post_access_logout",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/activation": {
+      "get": {
+        "operationId": "get_access_activation",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_access_activation",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/profile": {
+      "post": {
+        "operationId": "post_access_profile",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/password": {
+      "post": {
+        "operationId": "post_access_password",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/permissions": {
+      "post": {
+        "operationId": "post_access_permissions",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/users": {
+      "get": {
+        "operationId": "get_access_users",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_access_users",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/access/page-visibility": {
+      "get": {
+        "operationId": "get_access_page_visibility",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_access_page_visibility",
+        "summary": "Apply the original B24 account policy",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/intake": {
+      "get": {
+        "operationId": "get_intake",
+        "summary": "List batches or preview and commit validated data",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_intake",
+        "summary": "List batches or preview and commit validated data",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "preview",
+                      "commit"
+                    ]
+                  },
+                  "dataset": {
+                    "type": "string"
+                  },
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "minItems": 1,
+                    "maxItems": 500
+                  },
+                  "token": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "dataset",
+                  "rows"
+                ]
+              },
+              "example": {
+                "action": "preview",
+                "dataset": "branches",
+                "rows": [
+                  {
+                    "code": "BR1",
+                    "name": "فرع تجريبي",
+                    "city": "البصرة",
+                    "zone": "المركز",
+                    "source": "FIXTURE-01"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/observations": {
+      "post": {
+        "operationId": "post_observations",
+        "summary": "Record an observation or independent case evidence",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "proof",
+                      "measure"
+                    ]
+                  },
+                  "topic": {
+                    "type": "string"
+                  },
+                  "caseId": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "date": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "periodStart": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "periodEnd": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "actual": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cycle": {
+      "get": {
+        "operationId": "get_cycle",
+        "summary": "Read scoped cases and apply versioned, idempotent commands",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_cycle",
+        "summary": "Read scoped cases and apply versioned, idempotent commands",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "integer"
+                  },
+                  "request": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "tasks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "runId": {
+                    "type": "string"
+                  },
+                  "approvedBudget": {
+                    "type": "number"
+                  },
+                  "approvedTarget": {
+                    "type": "number"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "offset": {
+                    "type": "integer"
+                  },
+                  "actual": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "action",
+                  "request"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{id}/scenario": {
+      "post": {
+        "operationId": "post_cases_id_scenario",
+        "summary": "Compare case alternatives or run a registered scenario",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              },
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "horizon": {
+                    "type": "integer"
+                  },
+                  "cashBudget": {
+                    "type": "number"
+                  },
+                  "alternatives": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "selectedIndex": {
+                    "type": "integer"
+                  },
+                  "followup": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "operation=manufacturing accepts documented batch cost and line facts, returns a persisted run_id and selected alternative, and requires that run_id at approval for BakeryPulse. Results are estimates; measurement is a net monetary impact."
+      }
+    },
+    "/decision-core": {
+      "post": {
+        "operationId": "post_decision_core",
+        "summary": "Run the Python decision worker",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              },
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operation": {
+                    "enum": [
+                      "transfer",
+                      "expiry",
+                      "demand",
+                      "pricing",
+                      "comparison",
+                      "portfolio",
+                      "portfolio_batch"
+                    ]
+                  },
+                  "input_mode": {
+                    "enum": [
+                      "manual",
+                      "synthetic"
+                    ]
+                  },
+                  "reference": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "operation"
+                ]
+              },
+              "example": {
+                "operation": "expiry",
+                "input_mode": "manual",
+                "reference": "WAREHOUSE-REFERENCE",
+                "input": {
+                  "as_of": "2026-11-01",
+                  "horizon_end": "2026-11-05",
+                  "min_shelf_days": 2,
+                  "available": 30,
+                  "lots": [
+                    {
+                      "code": "lot-1",
+                      "units": 30,
+                      "expiry": "2026-11-12"
+                    }
+                  ],
+                  "inbound": []
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "case",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/plan-kpis": {
+      "get": {
+        "operationId": "get_plan_kpis",
+        "summary": "Read monthly indicators grouped by branch and product",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])$"
+            }
+          }
+        ]
+      }
+    },
+    "/strategy": {
+      "get": {
+        "operationId": "get_strategy",
+        "summary": "Read or change strategy, portfolio, funding allocations and attribution",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_strategy",
+        "summary": "Read or change strategy, portfolio, funding allocations and attribution",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/raid": {
+      "get": {
+        "operationId": "get_raid",
+        "summary": "Read or record governance decisions",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_raid",
+        "summary": "Read or record governance decisions",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rules": {
+      "get": {
+        "operationId": "get_rules",
+        "summary": "Read or update detection rules",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_rules",
+        "summary": "Read or update detection rules",
+        "security": [
+          {
+            "ClientId": [],
+            "ClientKey": [],
+            "UserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result with stable code and requestId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "status": "error",
+                  "code": "FORBIDDEN",
+                  "error": "هذه الصلاحية غير متاحة لحسابك.",
+                  "requestId": "11111111-1111-4111-8111-111111111111"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ClientId": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Super-Brain-Client"
+      },
+      "ClientKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Super-Brain-Key"
+      },
+      "UserSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "sezar_session",
+        "description": "Use the name and value returned by Set-Cookie, including the company variant where configured."
+      }
+    },
+    "schemas": {
+      "Result": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "requestId"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "requestId",
+          "error"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "super-brain",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node dist/server.mjs",
+    "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs"
+  },
+  "dependencies":{"zod":"^4.0.2"},
+  "devDependencies":{"esbuild":"^0.28.2"}
+}

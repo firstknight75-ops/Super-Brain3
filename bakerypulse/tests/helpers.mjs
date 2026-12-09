@@ -44,3 +44,9 @@ export async function startTestServer(name) {
     close: async () => { await instance.close(); },
   };
 }
+
+
+export function testDay(offset = 0) {
+  const date = new Date(new Date().getTime() + offset * 86400000);
+  return new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Baghdad"}).format(date).replaceAll("-","");
+}

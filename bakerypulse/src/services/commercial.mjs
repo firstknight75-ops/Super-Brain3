@@ -238,9 +238,9 @@ export function commercialProfitability(db, {from, to} = {}) {
       unitCost: economy.unitCost, unitCostSource: economy.unitCostSource,
       byproductCreditUnit: economy.byproductCredit, netUnitCost: economy.netUnitCost,
       cogs: cogs === null ? null : round(cogs), margin: margin === null ? null : round(margin),
-      marginPct: margin === null || revenue === 0 ? null : round(margin / revenue * 100, 1),
-      match, complete, valuation: complete ? "final" : "provisional_unbilled",
-      note: complete ? "مطابقة ثلاثية مكتملة." : "الهامش مؤقت حتى اكتمال الشحن والفوترة."};
+      marginPct: margin === null || netRevenue === 0 ? null : round(margin / netRevenue * 100, 1),
+      match, complete, valuation: margin === null ? "unavailable" : "estimated_item_cost", actualMargin: null,
+      note: "الهامش تقديري حتى ربط الشحنة بالدفعات وتكاليفها المعتمدة."};
   });
   const customers = new Map();
   for (const row of rows) {

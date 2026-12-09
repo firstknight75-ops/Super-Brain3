@@ -21,9 +21,15 @@ function issueContext(db, issue) {
     JOIN lines l ON l.id=b.line_id WHERE q.id=?`, issue.id);
 }
 
+function assertIssueScope(db,user,issue) {
+  const site = one(db,"SELECT site_id FROM lines WHERE id=?",issue.line_id);
+  assertLineScope(db,user,issue.line_id,{siteId:site?.site_id});
+}
+
 function issueView(db, id, {runAnalyses = false, user, requestId} = {}) {
   const issue = one(db, "SELECT * FROM quality_issues WHERE id=?", id);
   if (!issue) throw notFound("قضية الجودة غير موجودة.");
+  if (user) assertIssueScope(db,user,issue);
   const context = issueContext(db, issue);
   const costs = many(db, "SELECT * FROM quality_cost_items WHERE issue_id=? ORDER BY posted_at, rowid", id);
   const cycles = many(db, "SELECT * FROM quality_issue_cycles WHERE issue_id=? ORDER BY cycle", id)
@@ -90,12 +96,15 @@ export function createQualityIssue(db, {batchId, category, title, metric, baseli
   return issueView(db, id);
 }
 
-export function listQualityIssues(db, {status, limit = 50} = {}) {
+export function listQualityIssues(db, {status, limit = 50, user} = {}) {
   return many(db, `SELECT q.*, b.code AS batch_code, i.name AS item_name, l.code AS line_code
     FROM quality_issues q JOIN batches b ON b.id=q.batch_id JOIN work_orders wo ON wo.id=b.work_order_id
     JOIN items i ON i.id=wo.item_id JOIN lines l ON l.id=b.line_id
     ${status ? "WHERE q.status=?" : ""} ORDER BY q.opened_at DESC LIMIT ?`,
-    ...(status ? [status, Number(limit)] : [Number(limit)]));
+    ...(status ? [status, Number(limit)] : [Number(limit)])).filter(issue => {
+      try { assertIssueScope(db,user,issue); return true; }
+      catch (error) { if (error.status === 403) return false; throw error; }
+    });
 }
 
 export function getQualityIssue(db, id, options = {}) {
@@ -135,8 +144,9 @@ export function approveCorrectiveAction(db, {id, baselineValue, targetValue, tar
 export async function evaluateIssueEffectiveness(db, {id, user, requestId, reoccurrence}) {
   const issue = one(db, "SELECT * FROM quality_issues WHERE id=?", id);
   if (!issue) throw notFound("قضية الجودة غير موجودة.");
+  assertIssueScope(db,user,issue);
   if (!issue.corrective_json) throw conflict("اعتمد الإجراء التصحيحي وثبّت خط الأساس قبل تقييم الفعالية.");
-  const facts = buildCorrectiveFacts(db, issue, {reoccurrence});
+  const facts = buildCorrectiveFacts(db, issue);
   const run = await runEngine(db, {kind: "corrective", subjectType: "quality_issue", subjectId: id,
     subjectLabel: `فعالية إجراء ${issue.code}`, facts, user, requestId});
   const result = run.result;
@@ -268,6 +278,7 @@ export function approveQualityCosts(db, {issueId, itemIds, user, requestId}) {
 export async function analyzeIssueCost(db, {issueId, user, requestId}) {
   const issue = one(db, "SELECT * FROM quality_issues WHERE id=?", issueId);
   if (!issue) throw notFound("قضية الجودة غير موجودة.");
+  assertIssueScope(db,user,issue);
   const facts = buildQualityCostFacts(db, issue);
   const run = await runEngine(db, {kind: "quality-cost", subjectType: "quality_issue", subjectId: issueId,
     subjectLabel: `تكلفة الجودة ${issue.code}`, facts, user, requestId});
