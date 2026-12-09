@@ -202,15 +202,10 @@ tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: #fffcf4; }
 td.actions-cell { white-space: nowrap; }
 .numeric { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
-.purchase-doc { min-width: 7.5rem; white-space: nowrap; }
-.purchase-late { min-width: 7rem; white-space: nowrap; }
+.purchase-doc, .purchase-late { white-space: nowrap; }
 @media (min-width: 861px) and (max-width: 1200px) {
   .purchase-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .purchase-kpis .kpi { padding: 10px 11px; }
-  .purchase-kpis .kpi .hint { font-size: .72rem; }
   .purchase-table th, .purchase-table td { padding: 4px 3px; font-size: .75rem; }
-  .purchase-table .purchase-doc { min-width: 4.1rem; }
-  .purchase-table .purchase-late { min-width: 3.7rem; }
 }
 .table-foot { background: var(--surface-2); font-weight: 700; }
 

@@ -59,6 +59,7 @@ export async function renderPurchasing(target) {
   const qualityRejected = otherFlags.filter(row => row.flags?.includes("quality_rejection")).length;
   const shortDelivered = otherFlags.filter(row => !row.flags?.includes("quality_rejection")
     && row.flags?.includes("short_delivered")).length;
+  const otherFlagged = otherFlags.length - qualityRejected - shortDelivered;
   const totals = data.totals ?? {};
 
   target.innerHTML = `
@@ -70,8 +71,8 @@ export async function renderPurchasing(target) {
     </div>
     <div class="card" style="margin-bottom:14px">
       <div class="actions" style="align-items:end">
-        <label class="field" style="margin:0">من<input type="text" inputmode="text" maxlength="10" dir="ltr" class="mono" id="purchase-from" value="${esc(from)}" placeholder="YYYY-MM-DD" pattern="[0-9]{4}-[0-9]{2}-[0-9]{2}" autocomplete="off" aria-label="من (YYYY-MM-DD)" title="YYYY-MM-DD" /></label>
-        <label class="field" style="margin:0">إلى<input type="text" inputmode="text" maxlength="10" dir="ltr" class="mono" id="purchase-to" value="${esc(to)}" placeholder="YYYY-MM-DD" pattern="[0-9]{4}-[0-9]{2}-[0-9]{2}" autocomplete="off" aria-label="إلى (YYYY-MM-DD)" title="YYYY-MM-DD" /></label>
+        <label class="field" style="margin:0">من<input type="text" maxlength="10" dir="ltr" class="mono" id="purchase-from" value="${esc(from)}" placeholder="YYYY-MM-DD" autocomplete="off" aria-label="من (YYYY-MM-DD)" /></label>
+        <label class="field" style="margin:0">إلى<input type="text" maxlength="10" dir="ltr" class="mono" id="purchase-to" value="${esc(to)}" placeholder="YYYY-MM-DD" autocomplete="off" aria-label="إلى (YYYY-MM-DD)" /></label>
         <button class="btn primary" id="purchase-apply">تطبيق</button>
         <span class="tiny muted">التواريخ بصيغة ISO (YYYY-MM-DD). تُفلتر التسليمات حسب تاريخ الاستحقاق. المطابقة منفصلة عن مطابقة البيع.</span>
       </div>
@@ -84,7 +85,7 @@ export async function renderPurchasing(target) {
       <div class="kpi ${totals.rejected ? "danger" : "ok"}"><div class="label">مرفوض</div><div class="value">${integer(totals.rejected)}</div>
         <div class="hint">نسبة الرفض ${pct(totals.rejectionPct)} من المستلم</div></div>
       <div class="kpi ${flagged.length ? "warn" : "ok"}"><div class="label">بحاجة متابعة</div><div class="value">${integer(flagged.length)}</div>
-        <div class="hint" id="purchase-followup-hint" title="كل صف يُحسب مرة واحدة؛ الصف المتأخر والمرفوض يُحسب ضمن المتأخر.">${integer(lateReceived)} متأخر · ${integer(qualityRejected)} رفض جودة · ${integer(shortDelivered)} نقص استلام · ${integer(pending)} غير مستلم</div></div>
+        <div class="hint" id="purchase-followup-hint" title="كل صف يُحسب مرة واحدة؛ الصف المتأخر والمرفوض يُحسب ضمن المتأخر.">${integer(lateReceived)} متأخر · ${integer(qualityRejected)} رفض جودة · ${integer(shortDelivered)} نقص استلام · ${integer(pending)} غير مستلم${otherFlagged ? ` · ${integer(otherFlagged)} أخرى` : ""}</div></div>
     </div>
     <div class="card" style="margin-bottom:14px">
       <div class="card-title"><h2>تسليمات الموردين</h2><span class="tiny muted">${integer(rows.length)} بندًا</span></div>
