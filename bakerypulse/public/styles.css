@@ -203,6 +203,10 @@ tbody tr:hover td { background: #fffcf4; }
 td.actions-cell { white-space: nowrap; }
 .numeric { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
 .purchase-doc, .purchase-late { white-space: nowrap; }
+.currency-line { white-space: nowrap; }
+.currency-line + .currency-line { margin-top: 2px; }
+.currency-line.off-currency { color: var(--danger); }
+.currency-line.off-currency .tiny { font-size: .66rem; }
 @media (min-width: 861px) and (max-width: 1200px) {
   .purchase-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .purchase-table th, .purchase-table td { padding: 4px 3px; font-size: .75rem; }

@@ -148,4 +148,63 @@ test("purchase screen phase 1 reads supplier_deliveries and shows requested/rece
   await waitFor(() => document.body.textContent.includes("المرحلة الأولى"), "صفحة مطابقة الشراء لم تُرسم", 20000);
   assert.equal(location.hash, `#/purchasing?from=${day(10)}&to=${day(20)}`);
   assert.doesNotMatch(document.body.textContent, /DEL-UI-OK/);
+
+  // Phase 2: order price and currency beside each invoice line, with totals per currency.
+  const order = ({code, unitPrice, currency}) => ctx.db.prepare(`INSERT INTO purchase_orders
+    (id, code, supplier_id, item_id, ordered_qty, unit_price, currency, due_date, po_date, note, created_at)
+    VALUES (?, ?, ?, ?, 100, ?, ?, ?, ?, NULL, ?)`)
+    .run(randomUUID(), code, supplier.id, item.id, unitPrice, currency, day(2), day(-1), new Date().toISOString());
+  const receipt = document => ctx.db.prepare(`INSERT INTO supplier_deliveries
+    (id, supplier_id, item_id, document, due_date, received_at, ordered, delivered, accepted, rejected)
+    VALUES (?, ?, ?, ?, ?, ?, 100, 100, 100, 0)`)
+    .run(randomUUID(), supplier.id, item.id, document, day(2), `${day(1)}T09:00:00.000Z`);
+  const invoice = ({document, poCode, quantity, amount, currency}) => ctx.db.prepare(`INSERT INTO supplier_invoices
+    (id, document, po_code, supplier_id, item_id, date, quantity, amount, currency, is_credit_note)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+    .run(randomUUID(), document, poCode, supplier.id, item.id, day(1), quantity, amount, currency);
+  order({code: "PO-UI-USD", unitPrice: 1.25, currency: "USD"});
+  receipt("PO-UI-USD");
+  invoice({document: "SUP-INV-UI-USD", poCode: "PO-UI-USD", quantity: 100, amount: 125, currency: "USD"});
+  order({code: "PO-UI-PRICE", unitPrice: 1000, currency: "IQD"});
+  receipt("PO-UI-PRICE");
+  invoice({document: "SUP-INV-UI-PRICE", poCode: "PO-UI-PRICE", quantity: 100, amount: 105000, currency: "USD"});
+
+  location.hash = "#/purchasing?stage=2&from=2000-01-01&to=2099-12-31";
+  window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+  await waitFor(() => document.body.textContent.includes("المرحلة الثانية"), "صفحة المطابقة المالية لم تُرسم", 20000);
+  assert.match(document.body.textContent, /المطابقة المالية/);
+  assert.match(document.body.textContent, /بيانات تجريبية/);
+  assert.ok(document.querySelector("#purchase-currency-totals"), "currency totals table missing");
+  const currencyRows = [...document.querySelectorAll("#purchase-currency-totals tbody tr")]
+    .map(row => row.textContent);
+  assert.equal(currencyRows.length, 2);
+  assert.ok(currencyRows.some(row => row.includes("USD")));
+  assert.ok(currencyRows.some(row => row.includes("IQD")));
+
+  const usdRow = rowFor("SUP-INV-UI-USD");
+  assert.ok(usdRow, "USD invoice line missing");
+  assert.match(usdRow.textContent, /USD/);
+  assert.match(usdRow.textContent, /١٫٢٥/);
+  const varianceRow = rowFor("SUP-INV-UI-PRICE");
+  assert.match(varianceRow.textContent, /اختلاف عملة/);
+  assert.match(varianceRow.textContent, /فرق سعر/);
+
+  // An order keeps invoice money per currency: the USD invoice on the IQD order stays USD
+  // and is marked, and it is never added into an IQD amount on the order row.
+  const orderRow = code => [...document.querySelectorAll("#purchase-orders tbody tr")]
+    .find(row => row.textContent.includes(code));
+  const iqdOrder = orderRow("PO-UI-PRICE");
+  assert.ok(iqdOrder, "IQD order row missing");
+  assert.match(iqdOrder.textContent, /USD/);
+  assert.match(iqdOrder.textContent, /غير عملة الأمر/);
+  const iqdCells = [...iqdOrder.querySelectorAll("td")].map(cell => cell.textContent.trim());
+  assert.ok(!iqdCells.some(cell => /IQD/.test(cell) && /USD/.test(cell)),
+    "one cell must not mix IQD and USD");
+  const usdOrder = orderRow("PO-UI-USD");
+  assert.ok(usdOrder, "USD order row missing");
+  assert.doesNotMatch(usdOrder.textContent, /غير عملة الأمر/);
+
+  // Read-only: no form and no submit button on the matching screen.
+  assert.equal(document.querySelectorAll("main form").length, 0);
+  assert.equal(document.querySelectorAll("main button[type=submit]").length, 0);
 });
