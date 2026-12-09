@@ -12,13 +12,17 @@ test("purchase order, receipt and supplier invoice match line by line, apart fro
   const supplier = ctx.db.prepare("SELECT id, code FROM suppliers WHERE code='SUP-MILL'").get();
   const item = ctx.db.prepare("SELECT id, code FROM items WHERE code='FLOUR'").get();
 
-  const createOrder = async body => {
-    const response = await ctx.api("/api/commercial/purchase-orders", {cookie, method: "POST", body: {
-      supplierId: supplier.id, itemId: item.id, currency: "IQD", dueDate: day(5), ...body}});
-    assert.equal(response.status, 200, JSON.stringify(response.data));
-    return response.data;
-  };
-  const invoice = body => ctx.api("/api/commercial/supplier-invoices", {cookie, method: "POST", body});
+  // ERP owns purchase orders and supplier invoices. BakeryPulse exposes no write route for
+  // them, so the test seeds the local copy directly and only exercises the read-side match.
+  const order = ({code, orderedQty, unitPrice, currency = "IQD"}) => ctx.db.prepare(`INSERT INTO purchase_orders
+    (id, code, supplier_id, item_id, ordered_qty, unit_price, currency, due_date, po_date, note, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`)
+    .run(randomUUID(), code, supplier.id, item.id, orderedQty, unitPrice, currency, day(5), day(-1), new Date().toISOString());
+  const invoice = ({document, poCode, quantity, amount, currency = "IQD", creditNote = false}) =>
+    ctx.db.prepare(`INSERT INTO supplier_invoices
+      (id, document, po_code, supplier_id, item_id, date, quantity, amount, currency, is_credit_note)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(randomUUID(), document, poCode, supplier.id, item.id, day(3), quantity, amount, currency, creditNote ? 1 : 0);
   const receive = (code, delivered, accepted, rejected = 0) => ctx.db.prepare(`INSERT INTO supplier_deliveries
     (id, supplier_id, item_id, document, due_date, received_at, ordered, delivered, accepted, rejected)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), supplier.id, item.id, code, day(4),
@@ -30,8 +34,14 @@ test("purchase order, receipt and supplier invoice match line by line, apart fro
   };
   const line = (data, code) => data.lines.find(row => row.code === code);
 
+  // No write path: ERP remains the only source of purchase orders and supplier invoices.
+  for (const route of ["/api/commercial/purchase-orders", "/api/commercial/supplier-invoices"]) {
+    const response = await ctx.api(route, {cookie, method: "POST", body: {}});
+    assert.equal(response.status, 404, `${route} يجب أن يبقى مغلقًا`);
+  }
+
   // Ordered but never received: acceptance is blocked before any document exists.
-  await createOrder({code: "PO-T-1", orderedQty: 1000, unitPrice: 500});
+  order({code: "PO-T-1", orderedQty: 1000, unitPrice: 500});
   let view = await board();
   assert.equal(line(view, "PO-T-1").state, "missing_receipt");
   assert.equal(line(view, "PO-T-1").acceptance.blocked, true);
@@ -45,20 +55,17 @@ test("purchase order, receipt and supplier invoice match line by line, apart fro
   assert.ok(line(view, "PO-T-1").flags.includes("missing_invoice"));
 
   // Invoicing only the received quantity still leaves the order short.
-  assert.equal((await invoice({document: "SINV-T-1", poCode: "PO-T-1", quantity: 600, amount: 300000})).status, 200);
+  invoice({document: "SINV-T-1", poCode: "PO-T-1", quantity: 600, amount: 300000});
   view = await board();
   assert.equal(line(view, "PO-T-1").invoiceQty, 600);
   assert.ok(line(view, "PO-T-1").flags.includes("short_delivered"));
   assert.equal(line(view, "PO-T-1").acceptance.blocked, true);
 
-  // The same supplier document cannot be recorded twice.
-  assert.equal((await invoice({document: "SINV-T-1", poCode: "PO-T-1", quantity: 600, amount: 300000})).status, 409);
-
-  // A fully matched order is accepted; a credit note nets the value only.
-  await createOrder({code: "PO-T-2", orderedQty: 500, unitPrice: 400});
+  // A fully matched order has no blocking flag; a credit note nets the value only.
+  order({code: "PO-T-2", orderedQty: 500, unitPrice: 400});
   receive("PO-T-2", 500, 500);
-  await invoice({document: "SINV-T-2", poCode: "PO-T-2", quantity: 500, amount: 200000});
-  await invoice({document: "SINV-T-2-CN", poCode: "PO-T-2", quantity: 20, amount: 8000, creditNote: true});
+  invoice({document: "SINV-T-2", poCode: "PO-T-2", quantity: 500, amount: 200000});
+  invoice({document: "SINV-T-2-CN", poCode: "PO-T-2", quantity: 20, amount: 8000, creditNote: true});
   view = await board();
   const matched = line(view, "PO-T-2");
   assert.equal(matched.state, "matched");
@@ -69,15 +76,15 @@ test("purchase order, receipt and supplier invoice match line by line, apart fro
   assert.equal(matched.creditQty, 20);
 
   // Over-invoiced, price variance and currency mismatch each stay blocked.
-  await createOrder({code: "PO-T-3", orderedQty: 100, unitPrice: 1000});
+  order({code: "PO-T-3", orderedQty: 100, unitPrice: 1000});
   receive("PO-T-3", 100, 100);
-  await invoice({document: "SINV-T-3", poCode: "PO-T-3", quantity: 120, amount: 120000});
-  await createOrder({code: "PO-T-4", orderedQty: 100, unitPrice: 1000});
+  invoice({document: "SINV-T-3", poCode: "PO-T-3", quantity: 120, amount: 120000});
+  order({code: "PO-T-4", orderedQty: 100, unitPrice: 1000});
   receive("PO-T-4", 100, 100);
-  await invoice({document: "SINV-T-4", poCode: "PO-T-4", quantity: 100, amount: 110000});
-  await createOrder({code: "PO-T-5", orderedQty: 100, unitPrice: 1000});
+  invoice({document: "SINV-T-4", poCode: "PO-T-4", quantity: 100, amount: 110000});
+  order({code: "PO-T-5", orderedQty: 100, unitPrice: 1000});
   receive("PO-T-5", 100, 100);
-  await invoice({document: "SINV-T-5", poCode: "PO-T-5", quantity: 100, amount: 100000, currency: "USD"});
+  invoice({document: "SINV-T-5", poCode: "PO-T-5", quantity: 100, amount: 100000, currency: "USD"});
   view = await board();
   assert.equal(line(view, "PO-T-3").state, "over_invoiced");
   assert.equal(line(view, "PO-T-4").state, "price_variance");
