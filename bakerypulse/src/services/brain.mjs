@@ -78,6 +78,11 @@ export async function factoryData(body) {
   return data;
 }
 
+export async function factoryAnalysis(body) {
+  const session = await accountSession("ingest");
+  return (await call("factory-analysis",{method:"POST",body,session})).data;
+}
+
 export async function factoryOperation(body) {
   const session = await accountSession("ingest");
   return (await call("factory-operations",{method:"POST",body,session})).data;

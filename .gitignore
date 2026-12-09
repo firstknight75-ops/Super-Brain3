@@ -1,0 +1,10 @@
+node_modules/
+dist/
+runtime/
+.env
+.env.*
+!.env.example
+.venv/
+*.sqlite*
+*.initial-logins.json
+__pycache__/

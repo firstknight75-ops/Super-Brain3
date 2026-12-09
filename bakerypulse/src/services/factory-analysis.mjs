@@ -4,7 +4,7 @@ import {insert, many, one, json, parse} from "../db.mjs";
 import {nowIso, today, addDays, isDay} from "../lib/time.mjs";
 import {HttpError, bad, conflict, notFound, forbidden, text} from "../lib/errors.mjs";
 import {assertLineScope, audit} from "../lib/auth.mjs";
-import {call} from "./brain.mjs";
+import {call,factoryAnalysis} from "./brain.mjs";
 import {buildImpactFacts, buildBatchSizingFacts, buildEquipmentFacts} from "./factory-facts.mjs";
 
 const stable = value => {
@@ -94,7 +94,8 @@ export async function runEngine(db, {kind, subjectType, subjectId, subjectLabel,
   });
   let result;
   try {
-    result = (await call(ENDPOINTS[kind], {method: "POST", body: facts})).data;
+    result = ["corrective","quality-cost","equipment-strategy"].includes(kind) ? await factoryAnalysis({kind,facts}) :
+      (await call(ENDPOINTS[kind], {method:"POST",body:facts})).data;
   } catch (error) {
     insert(db, "analysis_runs", {
       id: row.id, kind, snapshot_id: snapshotId, subject_type: subjectType, subject_id: subjectId,
@@ -197,7 +198,7 @@ export async function approveAnalysis(db, {id, alternativeId, objective, owner, 
   const isEquipment = run.kind === "equipment-strategy";
   const equipmentOption = Array.isArray(result.options) ? result.options.find(item => item.key === alternativeId) : null;
   if (!option && !equipmentOption) throw bad("البديل المختار غير موجود في نتيجة التحليل.");
-  if (option && !option.feasible) throw conflict("لا يمكن اعتماد بديل غير ممكن التنفيذ.");
+  if ((option && !option.feasible) || (equipmentOption && !equipmentOption.feasible)) throw conflict("لا يمكن اعتماد بديل غير ممكن التنفيذ.");
   const target = text(objective, "هدف القياس", {max: 300});
   const responsible = text(owner, "مسؤول القياس", {max: 120});
   if (!isDay(measureDue) || measureDue < today()) throw bad("حدد موعد قياس مستقبليًا بصيغة YYYY-MM-DD.");

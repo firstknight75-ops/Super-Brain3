@@ -237,8 +237,8 @@ function routes() {
     verifyAnalysis(db, {id: params.id, actualCost: body.actualCost, actualCostRef: body.actualCostRef,
       note: body.note, user, requestId}));
 
-  r("GET", "/api/quality/issues", "batch.read", ({db, query}) =>
-    listQualityIssues(db, {status: query.status, limit: Number(query.limit ?? 50)}));
+  r("GET", "/api/quality/issues", "batch.read", ({db, query, user}) =>
+    listQualityIssues(db, {status: query.status, limit: Number(query.limit ?? 50),user}));
   r("POST", "/api/quality/issues", "quality.check", ({db, body, user, requestId}) =>
     createQualityIssue(db, {...body, user, requestId}));
   r("GET", "/api/quality/issues/:id", "batch.read", ({db, params, user}) =>
